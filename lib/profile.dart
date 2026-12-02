@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -87,6 +88,15 @@ class HostProfile {
     );
   }
 
+  HostProfile withHealth(Map<String, dynamic> health) {
+    final name = health['computerName'];
+    final remote = health['remoteHost'];
+    return withRoutes(
+      computerName: name is String ? name : null,
+      remote: validRemoteHost(remote) ? remote as String : null,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'separatePairingCache': separatePairingCache,
@@ -137,6 +147,10 @@ class ProfileStore {
   static const _legacy = 'worldlinebox.mobile.host.v1';
   static const _key = 'worldlinebox.mobile.computers.v2';
   Future<void> _writes = Future.value();
+  final _changes = StreamController<HostDirectory>.broadcast();
+  Stream<HostDirectory> get changes => _changes.stream;
+
+  void dispose() => unawaited(_changes.close());
 
   Future<HostDirectory> _read() async {
     final raw = await _storage.read(key: _key);
@@ -174,6 +188,7 @@ class ProfileStore {
       if (edit != null) {
         edit(records);
         await _write(records);
+        if (!_changes.isClosed) _changes.add(records);
       }
       return records;
     });
@@ -217,6 +232,7 @@ class ProfileStore {
             d.profiles.remove(old.fingerprint);
           } else {
             d.profiles[old.fingerprint] = current.withRoutes(
+              computerName: current.name == old.name ? entry.value!.name : null,
               remote: entry.value!.remoteHost,
               clearRemote: entry.value!.remoteHost == null,
               local: entry.value!.localRoutes,

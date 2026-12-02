@@ -53,11 +53,11 @@ class ComputerConnections {
 
   Future<void> _heartbeat(MobileApi api) async {
     try {
-      final next = await api.currentRemoteHost();
-      if (next != null &&
-          next != api.profile.remoteHost &&
+      final next = await api.readHostProfile();
+      if ((next.name != api.profile.name ||
+              next.remoteHost != api.profile.remoteHost) &&
           identical(_connections[api.profile.fingerprint], api)) {
-        api.profile = api.profile.withRoutes(remote: next);
+        api.profile = next;
         await store.update(api.profile);
       }
     } catch (_) {

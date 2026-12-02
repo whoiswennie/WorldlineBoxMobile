@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldlinebox_mobile/computer_connection.dart';
+import 'package:worldlinebox_mobile/computers.dart';
 import 'package:worldlinebox_mobile/mobile_api.dart';
 import 'package:worldlinebox_mobile/pairing.dart';
 import 'package:worldlinebox_mobile/profile.dart';
@@ -33,6 +36,40 @@ void main() {
     },
   };
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('a paired PC rename updates an open computer list', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = ProfileStore();
+    final original = legacy.withRoutes(computerName: '旧电脑名称');
+    final hosts = await store.pair(original);
+    final online = ValueNotifier<Set<String>>({});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComputersPage(
+          hosts: hosts,
+          store: store,
+          online: online,
+          activeOnline: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('旧电脑名称'), findsOneWidget);
+
+    final renamed = original.withHealth({'computerName': '新电脑名称'});
+    await store.clean({original: renamed});
+    await tester.pumpAndSettle();
+    expect(find.text('新电脑名称'), findsOneWidget);
+    expect(find.text('旧电脑名称'), findsNothing);
+    final saved = (await store.read()).current!;
+    expect(saved.fingerprint, original.fingerprint);
+    expect(saved.token, original.token);
+    expect(saved.remoteHost, original.remoteHost);
+    expect(saved.withHealth({'computerName': ''}).name, saved.name);
+
+    await tester.pumpWidget(const SizedBox());
+    store.dispose();
+    online.dispose();
+  });
   test(
     'migrates a pairing, switches independently and never restores removed or superseded routes',
     () async {

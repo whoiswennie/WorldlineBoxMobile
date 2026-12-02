@@ -138,6 +138,7 @@ class _WorldlineBoxMobileState extends State<WorldlineBoxMobile> {
   @override
   void dispose() {
     _connections.dispose();
+    _store.dispose();
     super.dispose();
   }
 

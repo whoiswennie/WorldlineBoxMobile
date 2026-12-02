@@ -1,5 +1,13 @@
 # WorldlineBox Mobile 更新记录
 
+## 0.1.7 · Android
+
+下载 `WorldlineBoxMobile.apk` 即可安装或覆盖升级，适用于 Android 7.0 及以上。内部版本号为 13，沿用上一版签名。同页提供 SHA-256 校验文件。
+
+- 电脑在「手机连接」中改名后，手机会通过已有连接刷新「我的电脑」里的名称，并保留原有配对。
+
+[下载配套 Windows 版](https://github.com/whoiswennie/WorldlineBox/releases/tag/0.1.11) · [查看代码差异](https://github.com/whoiswennie/WorldlineBoxMobile/compare/0.1.6...0.1.7)
+
 ## 0.1.6 · Android
 
 下载 `WorldlineBoxMobile.apk` 安装或覆盖升级。支持 Android 7.0 及以上，内部版本号为 12。下载页同时提供 SHA-256 校验文件。

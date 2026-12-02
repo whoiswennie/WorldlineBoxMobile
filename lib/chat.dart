@@ -275,7 +275,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
   Future<void> _remember(HostProfile next) async {
     if (jsonEncode(_profile.toJson()) == jsonEncode(next.toJson())) return;
     await widget.saveProfile(next);
-    if (mounted) _profile = next;
+    if (mounted) setState(() => _profile = next);
   }
 
   Future<void> _useConnection(MobileApi api) async {
@@ -317,21 +317,28 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
       ModalRoute.of(context)?.isCurrent == true &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
-  Future<void> _checkRoute() async {
+  Future<void> _checkRoute({bool tryLocal = true}) async {
     final active = _api;
-    if (active == null || _checkingRoute || !_canSwitchRoute) return;
+    if (active == null ||
+        _checkingRoute ||
+        _editingAddress ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
     _checkingRoute = true;
     try {
-      if (active.route.local) {
-        final remote = await active.currentRemoteHost();
-        if (mounted &&
-            identical(_api, active) &&
-            !_editingAddress &&
-            remote != null &&
-            remote != _profile.remoteHost) {
-          await _remember(_profile.withRoutes(remote: remote));
-        }
-      } else {
+      try {
+        final next = await active.readHostProfile(base: _profile);
+        if (!mounted || !identical(_api, active) || _editingAddress) return;
+        await _remember(next);
+      } catch (_) {
+        // A health request on the current route can fail while LAN is usable.
+      }
+      if (mounted &&
+          identical(_api, active) &&
+          tryLocal &&
+          !active.route.local &&
+          _canSwitchRoute) {
         final local = await MobileApi.connect(_profile, localOnly: true);
         if (!mounted || !identical(_api, active) || !_canSwitchRoute) {
           await local.close();
@@ -351,7 +358,10 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
       await _cacheReady;
       if (!mounted) return;
       await _saveCache(requireDisk: true);
-      if (mounted) await widget.manageHosts(_online);
+      if (mounted) {
+        unawaited(_checkRoute(tryLocal: false));
+        await widget.manageHosts(_online);
+      }
     } catch (_) { if (mounted) _show('无法保存连接或聊天缓存，请重试。'); }
   }
 

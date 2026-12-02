@@ -1,7 +1,7 @@
 name: worldlinebox_mobile
 description: Mobile companion client for the WorldlineBox desktop application.
 publish_to: none
-version: 0.1.6+12
+version: 0.1.7+13
 environment:
   sdk: ^3.10.0
 dependencies:

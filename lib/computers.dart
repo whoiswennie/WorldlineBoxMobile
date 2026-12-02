@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -23,8 +25,28 @@ class ComputersPage extends StatefulWidget {
 
 class _ComputersPageState extends State<ComputersPage> {
   late HostDirectory hosts = widget.hosts;
+  late final StreamSubscription<HostDirectory> _updates;
   bool busy = false;
   String? status;
+
+  @override
+  void initState() {
+    super.initState();
+    _updates = widget.store.changes.listen((directory) {
+      if (mounted) setState(() => hosts = directory);
+    });
+    unawaited(
+      widget.store.read().then((directory) {
+        if (mounted) setState(() => hosts = directory);
+      }, onError: (Object _) {}),
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_updates.cancel());
+    super.dispose();
+  }
 
   Future<void> clean() async {
     setState(() {
@@ -45,6 +67,8 @@ class _ComputersPageState extends State<ComputersPage> {
             await api.currentRemoteHost() == null &&
             await WebSocketSsh.expiredTemporaryAddress(p.remoteHost!)) {
           changes[p] = api.profile.withRoutes(clearRemote: true);
+        } else if (api.profile.name != p.name) {
+          changes[p] = api.profile;
         }
       } catch (_) {
         if (await MobileApi.confirmedRemoved(p)) {

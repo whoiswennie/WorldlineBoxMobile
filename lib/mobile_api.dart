@@ -169,11 +169,7 @@ class MobileApi {
       api.supportsInbox = health['inbox'] == true;
       api.supportsTopicApps = health['topicApps'] == true;
       api.pagedSpeech = health['pagedSpeech'] == true;
-      api.profile = profile.withRoutes(
-        computerName: health['computerName'] as String?,
-        remote: validRemoteHost(health['remoteHost'])
-            ? health['remoteHost'] as String
-            : null,
+      api.profile = profile.withHealth(health).withRoutes(
         local: [if (route.local) (host: route.host, port: route.port)],
       );
       return api;
@@ -216,6 +212,9 @@ class MobileApi {
     final host = (await _json('GET', 'health'))['remoteHost'];
     return validRemoteHost(host) ? host as String : null;
   }
+
+  Future<HostProfile> readHostProfile({HostProfile? base}) async =>
+      (base ?? profile).withHealth(await _json('GET', 'health'));
 
   Future<void> _forward(Socket socket, int port) async {
     if (_closed || _sockets.length >= 16) {
