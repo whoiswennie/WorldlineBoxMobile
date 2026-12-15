@@ -4,8 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldlinebox_mobile/mobile_api.dart';
 import 'package:worldlinebox_mobile/mobile_speech.dart';
+import 'package:worldlinebox_mobile/computer_connection.dart';
 
 class _SpeechApi implements MobileApi {
+  bool local = false;
+  @override
+  ComputerRoute get route => (host: 'test', port: 1, local: local);
   final pcm = StreamController<List<int>>();
   (String?, int?)? requestedCue;
 
@@ -70,6 +74,19 @@ void main() {
       ['drain', 'stop'],
     );
   });
+
+  test(
+    'LAN starts playback after 150ms of PCM without awaiting completion',
+    () async {
+      final api = _SpeechApi()..local = true;
+      final done = MobileSpeech().play(api, 'room', 'message');
+      api.pcm.add(Uint8List(7200));
+      await start.future.timeout(const Duration(seconds: 1));
+      await api.pcm.close();
+      await done;
+      expect(samples, hasLength(7200));
+    },
+  );
 
   test('plays a short segment when the response ends', () async {
     final api = _SpeechApi();

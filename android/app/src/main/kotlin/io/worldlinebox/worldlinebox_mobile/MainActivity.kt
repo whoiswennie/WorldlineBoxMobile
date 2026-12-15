@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
     private val stages = mutableMapOf<Int, WebView>()
     private var recordPermission: MethodChannel.Result? = null
     private var speech: MobileSpeech? = null
+    private var callCamera: CallCamera? = null
     private var ringtone: MediaPlayer? = null
     private var messages: PartnerMessages? = null
     private val localComputers by lazy { LocalComputerDiscovery(this) }
@@ -49,6 +50,7 @@ class MainActivity : FlutterActivity() {
                 ?.forEach { it.deleteRecursively() }
         }.start()
         val messenger = engine.dartExecutor.binaryMessenger
+        callCamera = CallCamera(this, engine)
         engine.platformViewsController.registry.registerViewFactory("worldlinebox/chat-media", ChatMediaFactory(this, messenger))
         MethodChannel(messenger, "worldlinebox/bilibili").setMethodCallHandler { call, result ->
             if (call.method != "open") { result.notImplemented(); return@setMethodCallHandler }
@@ -70,7 +72,9 @@ class MainActivity : FlutterActivity() {
             result.success(false)
         }
         messages = PartnerMessages(this, MethodChannel(messenger, "worldlinebox/messages"))
-        MethodChannel(messenger, "worldlinebox/local-computers").setMethodCallHandler { call, result ->
+        val computers = MethodChannel(messenger, "worldlinebox/local-computers")
+        localComputers.observe(computers)
+        computers.setMethodCallHandler { call, result ->
             val name = call.arguments as? String
             if (call.method == "find" && name != null && Regex("wlb-[0-9a-f]{24}").matches(name)) {
                 localComputers.find(name, result)
@@ -356,6 +360,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CallCamera.permissionCode) {
+            callCamera?.permissionResult(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            return
+        }
         if (requestCode != 4713) return
         val pending = recordPermission ?: return
         recordPermission = null
@@ -367,8 +375,10 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); messages?.accept(intent) }
     override fun onResume() { super.onResume(); messages?.resumed(true) }
     override fun onPause() { messages?.resumed(false); super.onPause() }
+    override fun onStop() { callCamera?.stop(); super.onStop() }
 
     override fun onDestroy() {
+        callCamera?.close()
         messages?.close()
         localComputers.close()
         stopRingtone()

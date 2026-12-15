@@ -5,8 +5,6 @@ import 'mobile_api.dart';
 
 class MobileSpeech {
   static const channel = MethodChannel('worldlinebox/pet-voice');
-  // A second of mono 24 kHz, 16-bit PCM, matching the Android AudioTrack.
-  static const _prebufferBytes = 48000;
   static const _writeBytes = 8192;
   static int _next = 0;
   int? _session;
@@ -25,6 +23,9 @@ class MobileSpeech {
     final session = _session = ++_next;
     final finished = _finished = Completer<void>();
     final pending = BytesBuilder(copy: false);
+    // 24 kHz mono PCM. Start after 150 ms on LAN, retain more jitter
+    // protection when audio has to travel over the public tunnel.
+    final prebufferBytes = api.route.local ? 7200 : 24000;
     var started = false;
 
     Future<void> writePending() async {
@@ -64,7 +65,7 @@ class MobileSpeech {
         .listen(
           (chunk) {
             pending.add(chunk);
-            if (pending.length < (started ? _writeBytes : _prebufferBytes)) {
+            if (pending.length < (started ? _writeBytes : prebufferBytes)) {
               return;
             }
             stream.pause();

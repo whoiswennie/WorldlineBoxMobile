@@ -4,12 +4,12 @@ import 'dart:math';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-const _paper = Color(0xfffffdfb);
-const _edge = Color(0xffc9c6e6);
-const _ink = Color(0xff2c2850);
-const _muted = Color(0xff625978);
-const _accent = Color(0xff6b5394);
-const _tint = Color(0xfff1eafa);
+const _paper = Color(0xfffdfefd);
+const _edge = Color(0xffd8e0de);
+const _ink = Color(0xff252a29);
+const _muted = Color(0xff56615e);
+const _accent = Color(0xff33685b);
+const _tint = Color(0xffedf3f1);
 const _minPinnedBubbleHeight = 64.0;
 
 class PetCallProgress {
@@ -414,18 +414,21 @@ class PetCallInputButton extends StatelessWidget {
     child: Tooltip(
       message: '展开会面输入',
       child: Material(
-        color: const Color(0xff171f34),
+        color: _paper,
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         elevation: 5,
-        child: Ink.image(
-          image: const AssetImage('assets/worldlinebox-logo.png'),
-          fit: BoxFit.cover,
+        child: Ink(
           child: SizedBox.square(
             dimension: 50,
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: onPressed,
+              child: const Icon(
+                Icons.keyboard_alt_outlined,
+                color: _ink,
+                size: 24,
+              ),
             ),
           ),
         ),
@@ -553,7 +556,7 @@ class PetCallBubble extends StatelessWidget {
       padding: const EdgeInsets.only(top: 4),
       child: DecoratedBox(
         decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: Color(0xffece7f4))),
+          border: Border(top: BorderSide(color: _edge)),
         ),
         child: Padding(
           padding: const EdgeInsets.only(top: 2),

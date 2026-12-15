@@ -26,6 +26,8 @@ class HostProfile {
     required this.token,
     this.name = '',
     this.separatePairingCache = false,
+    this.addressRecovery = false,
+    this.routeStamp = 0,
     this.privateKey = '',
     this.transport,
     this.passphrase = '',
@@ -34,6 +36,8 @@ class HostProfile {
 
   final String name;
   final bool separatePairingCache;
+  final bool addressRecovery;
+  final int routeStamp;
   String get cacheIdentity => separatePairingCache
       ? discoveryName + sha256.convert(utf8.encode(token)).toString()
       : fingerprint;
@@ -62,6 +66,8 @@ class HostProfile {
     String? remote,
     String? computerName,
     bool clearRemote = false,
+    bool? addressRecovery,
+    int? routeStamp,
     Iterable<LanEndpoint> local = const [],
   }) {
     final lan = {...local, ...localRoutes}.take(8).toList();
@@ -79,6 +85,8 @@ class HostProfile {
           : null,
       lanEndpoints: lan,
       separatePairingCache: separatePairingCache,
+      addressRecovery: addressRecovery ?? this.addressRecovery,
+      routeStamp: routeStamp ?? this.routeStamp,
       username: username,
       fingerprint: fingerprint,
       apiPort: apiPort,
@@ -91,15 +99,20 @@ class HostProfile {
   HostProfile withHealth(Map<String, dynamic> health) {
     final name = health['computerName'];
     final remote = health['remoteHost'];
+    final disabled = health['remoteEnabled'] == false;
     return withRoutes(
       computerName: name is String ? name : null,
       remote: validRemoteHost(remote) ? remote as String : null,
+      clearRemote: disabled,
+      addressRecovery: disabled ? false : health['addressRecovery'] as bool?,
     );
   }
 
   Map<String, dynamic> toJson() => {
     'name': name,
     'separatePairingCache': separatePairingCache,
+    'addressRecovery': addressRecovery,
+    'routeStamp': routeStamp,
     'host': host,
     'sshPort': sshPort,
     'username': username,
@@ -117,6 +130,12 @@ class HostProfile {
 
   factory HostProfile.fromJson(Map<String, dynamic> json) => HostProfile(
     separatePairingCache: json['separatePairingCache'] == true,
+    // Previous versions persisted the rotating address but no capability.
+    addressRecovery:
+        json['addressRecovery'] as bool? ??
+        (json['transport'] == 'wss' &&
+            (json['host'] as String).endsWith('.trycloudflare.com')),
+    routeStamp: json['routeStamp'] as int? ?? 0,
     name: json['name'] as String? ?? '',
     host: json['host'] as String,
     sshPort: json['sshPort'] as int,
@@ -235,6 +254,8 @@ class ProfileStore {
               computerName: current.name == old.name ? entry.value!.name : null,
               remote: entry.value!.remoteHost,
               clearRemote: entry.value!.remoteHost == null,
+              addressRecovery: entry.value!.addressRecovery,
+              routeStamp: entry.value!.routeStamp,
               local: entry.value!.localRoutes,
             );
           }

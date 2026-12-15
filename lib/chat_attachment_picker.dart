@@ -27,58 +27,113 @@ enum ChatAttachmentSource {
 
 typedef PickedAttachment = ({String name, String? path});
 
-Future<ChatAttachmentSource?> chooseAttachmentSource(BuildContext context) =>
-    showModalBottomSheet<ChatAttachmentSource>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('添加附件', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 12),
-              LayoutBuilder(
-                builder: (context, constraints) => Wrap(
-                  runSpacing: 8,
+Future<ChatAttachmentSource?> chooseAttachmentSource(
+  BuildContext context, {
+  required ValueChanged<bool> onOriginal,
+}) => showModalBottomSheet<ChatAttachmentSource>(
+  context: context,
+  showDragHandle: true,
+  useSafeArea: true,
+  isScrollControlled: true,
+  builder: (context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final large = MediaQuery.textScalerOf(context).scale(14) > 19;
+    var original = false;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '添加附件',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '选好后可在输入框确认再发送',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 18),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final stacked = large || width < 270;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
                   children: [
                     for (final source in ChatAttachmentSource.values)
                       SizedBox(
-                        width: constraints.maxWidth / 3,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () => Navigator.pop(context, source),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Column(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(13),
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.surfaceContainerHighest,
-                                    borderRadius: BorderRadius.circular(16),
+                        width: stacked
+                            ? width
+                            : source == ChatAttachmentSource.gallery ||
+                                  source == ChatAttachmentSource.videos
+                            ? (width - 10) / 2
+                            : (width - 20) / 3,
+                        child: Material(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          color: colors.surfaceContainerLow,
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => Navigator.pop(context, source),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 16,
+                                horizontal: 4,
+                              ),
+                              child: Flex(
+                                direction: stacked
+                                    ? Axis.horizontal
+                                    : Axis.vertical,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    source.icon,
+                                    color: colors.primary,
+                                    size: 25,
                                   ),
-                                  child: Icon(source.icon),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(source.label),
-                              ],
+                                  const SizedBox(width: 10, height: 10),
+                                  Text(
+                                    source.label,
+                                    style: theme.textTheme.labelLarge,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                   ],
-                ),
+                );
+              },
+            ),
+            StatefulBuilder(
+              builder: (context, update) => SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('拍照发送原图'),
+                subtitle: const Text('默认用高清照片节省流量，相册和录像保留原文件'),
+                value: original,
+                onChanged: (v) {
+                  update(() => original = v);
+                  onOriginal(v);
+                },
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
+  },
+);
 
 String _albumLabel(AssetPathEntity path, bool videosOnly) {
   if (path.isAll) return videosOnly ? '所有视频' : '图片和视频';
@@ -113,7 +168,7 @@ Future<List<PickedAttachment>> pickChatFiles(
         requestType: videosOnly ? RequestType.video : RequestType.common,
         textDelegate: const AssetPickerTextDelegate(),
         pathNameBuilder: (path) => _albumLabel(path, videosOnly),
-        themeColor: const Color(0xffb8a4ed),
+        themeColor: Theme.of(context).colorScheme.primary,
       ),
     );
   } on StateError catch (error) {
@@ -147,7 +202,12 @@ class ChatCamera {
     '${(await getApplicationSupportDirectory()).path}/chat-camera-request',
   );
 
-  static Future<XFile?> capture(String id, bool video) async {
+  static Future<XFile?> capture(
+    String id,
+    bool video, {
+    required bool original,
+    required bool local,
+  }) async {
     await (await _owner()).writeAsString(id, flush: true);
     final picker = ImagePicker();
     return video
@@ -155,6 +215,9 @@ class ChatCamera {
         : picker.pickImage(
             source: ImageSource.camera,
             requestFullMetadata: false,
+            maxWidth: original ? null : (local ? 2560 : 2048),
+            maxHeight: original ? null : (local ? 2560 : 2048),
+            imageQuality: original ? null : (local ? 92 : 88),
           );
   }
 

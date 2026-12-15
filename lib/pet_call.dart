@@ -4,11 +4,21 @@ extension _OpenPetCall on _CompanionWorkspaceState {
   Future<void> _openPetCall(String room, String title, String companion) async {
     final api = _api;
     if (api == null) return;
+    if (_recordingRoom != null || _dictating) {
+      _show('请先结束当前录音。');
+      return;
+    }
     try {
       final result = await showDialog<Json>(
         context: context,
         barrierDismissible: false,
         builder: (_) => _PetDial(
+          portrait: _avatar(
+            id: companion,
+            name: title,
+            size: 98,
+            fullResolution: true,
+          ),
           title: title,
           companion: companion,
           connect: () => api.request('call.open', {'conversationId': room}),
@@ -21,6 +31,12 @@ extension _OpenPetCall on _CompanionWorkspaceState {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => _PetCall(
+            portrait: (size) => _avatar(
+              id: companion,
+              name: title,
+              size: size,
+              fullResolution: true,
+            ),
             api: () => _api,
             room: meeting,
             initialSnapshot: object(result['snapshot']),
@@ -41,8 +57,8 @@ extension _OpenPetCall on _CompanionWorkspaceState {
 
 const _wallpapers = {'lake': '湖畔蓝调', 'rain': '雨中花房', 'study': '秋日书房'};
 const _petRingtone = MethodChannel('worldlinebox/pet-ringtone');
-const _callDockInk = Color(0xff405b78);
-const _callDockBorder = Color(0xffbed1e4);
+const _callDockInk = Color(0xff3d4a46);
+const _callDockBorder = Color(0xffd8e0de);
 
 enum _CallBubbleVisibility { automatic, collapsed, reviewing }
 
@@ -50,6 +66,7 @@ const _callBubbleAutoHideDelay = Duration(milliseconds: 1800);
 
 class _PetDial extends StatefulWidget {
   const _PetDial({
+    required this.portrait,
     required this.title,
     required this.companion,
     required this.connect,
@@ -58,6 +75,7 @@ class _PetDial extends StatefulWidget {
   final String title;
   final String companion;
   final Future<Json> Function() connect;
+  final Widget portrait;
 
   @override
   State<_PetDial> createState() => _PetDialState();
@@ -134,18 +152,17 @@ class _PetDialState extends State<_PetDial> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(widget.title),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        CompanionAvatar(
-          id: widget.companion,
-          name: widget.title,
-          size: 98,
-          fullResolution: true,
-        ),
+        widget.portrait,
         const SizedBox(height: 14),
-        Text(_error ?? (_connecting ? '正在接通…' : '等待你接通')),
+        Text(
+          _error ?? (_connecting ? '正在接通…' : '桌宠视频通话'),
+          textAlign: TextAlign.center,
+        ),
       ],
     ),
     actions: [
@@ -180,6 +197,7 @@ class _PetDialState extends State<_PetDial> with WidgetsBindingObserver {
 
 class _PetCall extends StatefulWidget {
   const _PetCall({
+    required this.portrait,
     required this.api,
     required this.room,
     required this.initialSnapshot,
@@ -188,6 +206,7 @@ class _PetCall extends StatefulWidget {
     required this.companion,
   });
   final MobileApi? Function() api;
+  final Widget Function(double) portrait;
   final String room;
   final Json initialSnapshot;
   final Json stageCatalog;
@@ -199,7 +218,12 @@ class _PetCall extends StatefulWidget {
 }
 
 class _PetCallState extends State<_PetCall>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  final _cameraKey = GlobalKey<_CallCameraPanelState>();
+  bool _cameraOn = false, _explained = false;
+  bool _recording = false, _transcribing = false;
+  int _voiceEpoch = 0;
+  Timer? _recordLimit;
   late final _pose = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 620),
@@ -257,6 +281,7 @@ class _PetCallState extends State<_PetCall>
   void initState() {
     super.initState();
     _observedApi = widget.api();
+    WidgetsBinding.instance.addObserver(this);
     _cursor = widget.initialSnapshot['cursor'] as int?;
     _publicationCursor =
         object(widget.initialSnapshot['callDelivery'])['cursor'] as int?;
@@ -552,9 +577,265 @@ class _PetCallState extends State<_PetCall>
     }
   }
 
-  Future<void> _send() async {
-    final api = widget.api(), text = _text.text.trim();
+  void _notice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _closeCamera();
+    }
+  }
+
+  void _closeCamera([String? reason]) {
+    _cameraKey.currentState?.stop();
+    _cancelRecording();
+    if (mounted) setState(() => _cameraOn = false);
+    if (reason != null) _notice(reason);
+  }
+
+  Future<void> _toggleCamera() async {
+    if (_cameraOn) {
+      _closeCamera();
+      return;
+    }
+    if (widget.api()?.callCamera != true) {
+      _notice('请连接已更新的电脑端再打开摄像头。');
+      return;
+    }
+    if (!_explained) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('把镜头分享给伙伴？'),
+          content: const Text(
+            '画面变化时，手机会把取景传到配对电脑。提问时，近期画面会交给电脑上配置的模型。关闭镜头、切到后台或挂断即停止共享。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('开启镜头'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          yes != true ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
+      _explained = true;
+    }
+    _cancelRecording();
+    setState(() => _cameraOn = true);
+  }
+
+  void _cancelRecording() {
+    _recordLimit?.cancel();
+    _voiceEpoch++;
+    if (_recording || _transcribing) {
+      unawaited(MobileSpeech.channel.invokeMethod<void>('record.cancel'));
+    }
+    _recording = false;
+    _transcribing = false;
+  }
+
+  Future<void> _askByVoice() async {
+    final api = widget.api();
+    if (_transcribing || _sending || _changingTopic) return;
+    if (api == null) {
+      setState(_cancelRecording);
+      _notice('等待电脑重新连接。');
+      return;
+    }
+    final camera = _cameraKey.currentState?.feed;
+    if (_cameraOn && camera == null) {
+      _notice('请等镜头开启后再问。');
+      return;
+    }
+    setState(() => _transcribing = true);
+    final epoch = ++_voiceEpoch;
+    var sampled = false;
+    var submitted = false;
+    try {
+      if (!_recording) {
+        await _callSpeech.stop();
+        if (!mounted || epoch != _voiceEpoch) return;
+        await MobileSpeech.channel.invokeMethod<void>('record');
+        if (!mounted || epoch != _voiceEpoch) return;
+        setState(() => _recording = true);
+        _recordLimit = Timer(const Duration(seconds: 115), () {
+          if (mounted && _recording && epoch == _voiceEpoch) {
+            setState(_cancelRecording);
+            _notice('已达到录音时长上限，请分段提问。');
+          }
+        });
+        return;
+      }
+      _recordLimit?.cancel();
+      setState(() => _recording = false);
+      final bytes = await MobileSpeech.channel.invokeMethod<Uint8List>(
+        'record.stop',
+      );
+      if (!mounted || epoch != _voiceEpoch) return;
+      if (bytes == null || bytes.length <= 44) {
+        _notice('没有听清，请再说一遍。');
+        return;
+      }
+      sampled = camera != null;
+      // Freeze what the user was pointing at before waiting for speech recognition.
+      final (words, frame) = await (
+        api.transcribe(widget.room, bytes),
+        camera?.question(finePrint: true) ?? Future<Json?>.value(),
+      ).wait;
+      if (!mounted || epoch != _voiceEpoch) return;
+      if (words.trim().isEmpty) {
+        _notice('没有听清，请再说一遍。');
+        return;
+      }
+      if (camera != _cameraKey.currentState?.feed ||
+          !identical(api, widget.api())) {
+        _notice('镜头或连接已切换，请重新提问。');
+        return;
+      }
+      setState(() => _transcribing = false);
+      await _send(preset: words.trim(), voiceFrame: frame);
+      submitted = _attempt == null;
+    } catch (error) {
+      if (mounted && epoch == _voiceEpoch) {
+        _notice(
+          error is PlatformException
+              ? error.message ?? '无法使用麦克风。'
+              : '语音提问失败，请检查电脑语音服务和连接。',
+        );
+      }
+    } finally {
+      if (sampled) {
+        camera?.afterQuestion(submitted && mounted && epoch == _voiceEpoch);
+      }
+      if (mounted && epoch == _voiceEpoch) {
+        setState(() => _transcribing = false);
+      }
+    }
+  }
+
+  Widget _callControls() {
+    final canAsk =
+        !_sending && !_changingTopic && !_transcribing && widget.api() != null;
+    return Align(
+      alignment: Alignment.bottomCenter,
+      heightFactor: 1,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Material(
+            color: const Color(0xfaffffff),
+            elevation: 5,
+            borderRadius: BorderRadius.circular(32),
+            child: Padding(
+              padding: const EdgeInsets.all(5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_recording || _transcribing)
+                    IconButton(
+                      tooltip: '取消语音',
+                      onPressed: () => setState(_cancelRecording),
+                      icon: const Icon(Icons.close, color: _callDockInk),
+                    )
+                  else ...[
+                    IconButton(
+                      tooltip: '展开会面输入',
+                      onPressed: () => setState(() => _composerExpanded = true),
+                      icon: const Icon(
+                        Icons.keyboard_alt_outlined,
+                        color: _callDockInk,
+                      ),
+                    ),
+                    if (_cameraOn) ...[
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xff20594e),
+                          backgroundColor: const Color(0xffe2f2eb),
+                        ),
+                        onPressed: canAsk
+                            ? () => _send(preset: '看看我现在镜头里的东西，告诉我你看到了什么。')
+                            : null,
+                        icon: const Icon(Icons.center_focus_strong, size: 19),
+                        label: const Text('看这里'),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: _callDockInk,
+                        ),
+                        label: const Text('读字'),
+                        onPressed: canAsk
+                            ? () => _send(
+                                preset: '帮我读一下镜头里的文字，尽量保留细节。',
+                                finePrint: true,
+                              )
+                            : null,
+                        icon: const Icon(
+                          Icons.document_scanner_outlined,
+                          size: 19,
+                          color: _callDockInk,
+                        ),
+                      ),
+                    ],
+                  ],
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: _recording
+                          ? const Color(0xffa33855)
+                          : _callDockInk,
+                    ),
+                    onPressed: _transcribing || (!canAsk && !_recording)
+                        ? null
+                        : _askByVoice,
+                    icon: Icon(
+                      _recording ? Icons.stop_circle : Icons.mic_none_rounded,
+                    ),
+                    label: Text(
+                      _transcribing
+                          ? '处理中…'
+                          : _recording
+                          ? '结束并发送'
+                          : '语音提问',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _send({
+    String? preset,
+    bool finePrint = false,
+    Json? voiceFrame,
+  }) async {
+    final api = widget.api(), text = preset ?? _text.text.trim();
     if (api == null || text.isEmpty || _sending || _changingTopic) return;
+    final camera = _cameraKey.currentState?.feed;
+    if (_cameraOn && camera == null) {
+      _notice('请等镜头开启后再问。');
+      return;
+    }
+    var accepted = false;
     _cancelBubbleHide();
     setState(() {
       _sending = true;
@@ -570,23 +851,33 @@ class _PetCallState extends State<_PetCall>
       _attempt = (text: text, topic: topic, requestId: _uuid.v4());
     }
     try {
+      final frame = voiceFrame ?? await camera?.question(finePrint: finePrint);
+      if (!mounted ||
+          camera != _cameraKey.currentState?.feed ||
+          !identical(api, widget.api())) {
+        throw const MobileException('连接或镜头已变化，请重新提问。');
+      }
       final result = await api.request('message.send', {
         'conversationId': widget.room,
+        'surface': 'call',
+        'camera': ?frame,
         'topicId': ?topic,
         'requestId': _attempt!.requestId,
         'content': text,
       });
+      accepted = true;
       if (!mounted) return;
       _attempt = null;
       _pending.addAll(
         (result['replyMessageIds'] as List? ?? []).whereType<String>(),
       );
       if (!_autoCue) setState(() => _autoCue = true);
-      if (_text.text.trim() == text) _text.clear();
+      if (preset == null && _text.text.trim() == text) _text.clear();
       await _refresh();
     } catch (error) {
       if (mounted) setState(() => _error = connectionError(error));
     } finally {
+      if (voiceFrame == null) camera?.afterQuestion(accepted);
       if (mounted) {
         setState(() => _sending = false);
         _scheduleBubbleHide();
@@ -822,7 +1113,11 @@ class _PetCallState extends State<_PetCall>
     final api = widget.api();
     try {
       final message = cue['messageId'];
-      if (_voice && api != null && message is String) {
+      if (_voice &&
+          !_recording &&
+          !_transcribing &&
+          api != null &&
+          message is String) {
         await _callSpeech.play(
           api,
           widget.room,
@@ -1102,6 +1397,9 @@ class _PetCallState extends State<_PetCall>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelRecording();
+    _cameraKey.currentState?.stop();
     _poll?.cancel();
     _eventRefresh?.cancel();
     _eventApi = null;
@@ -1125,129 +1423,152 @@ class _PetCallState extends State<_PetCall>
         : _background == 'custom' && _custom != null
         ? FileImage(_custom!)
         : null;
-    return Scaffold(
-      backgroundColor: const Color(0xff161322),
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (background != null) Image(image: background, fit: BoxFit.cover),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x80111120),
-                  Color(0x00111120),
-                  Color(0xdd111120),
-                ],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: const Color(0xff161322),
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (background != null) Image(image: background, fit: BoxFit.cover),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x80111120),
+                    Color(0x00111120),
+                    Color(0xdd111120),
+                  ],
+                ),
               ),
             ),
-          ),
-          SafeArea(
-            maintainBottomViewPadding: true,
-            child: Column(
-              children: [
-                ListTile(
-                  title: Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  subtitle: const Text(
-                    '桌宠通话',
-                    style: TextStyle(color: Colors.white70),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_stageReady && _canChangeBodyShape)
-                        IconButton(
-                          color: Colors.white,
-                          tooltip: '体型',
-                          icon: const Icon(Icons.tune),
-                          onPressed: _chooseBodyShape,
-                        ),
-                      if (_stageReady)
-                        IconButton(
-                          color: Colors.white,
-                          tooltip: _fullBody ? '半身取景' : '全身取景',
-                          icon: Icon(
-                            _fullBody
-                                ? Icons.person_outline
-                                : Icons.accessibility_new,
-                          ),
-                          onPressed: () {
-                            setState(() => _fullBody = !_fullBody);
-                            _sendStageFraming();
-                          },
-                        ),
-                      IconButton(
+            SafeArea(
+              maintainBottomViewPadding: true,
+              child: Column(
+                children: [
+                  ListTile(
+                    title: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
                         color: Colors.white,
-                        tooltip: '通话背景',
-                        icon: const Icon(Icons.wallpaper),
-                        onPressed: _chooseWallpaper,
+                        fontWeight: FontWeight.bold,
                       ),
-                      if (!_composerExpanded)
-                        IconButton(
-                          color: Colors.white,
-                          tooltip: '结束通话',
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.call_end),
-                        ),
-                    ],
-                  ),
-                ),
-                if (_modelProgress != null && !_stageReady)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    child: Column(
+                    ),
+                    subtitle: Text(
+                      _cameraOn ? '正在共享镜头' : '伙伴通话',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Text(
-                          '正在准备 Live2D 形象',
-                          style: TextStyle(color: Colors.white70),
+                        IconButton(
+                          tooltip: _cameraOn ? '关闭摄像头' : '打开摄像头',
+                          style: IconButton.styleFrom(
+                            backgroundColor: _cameraOn
+                                ? Colors.white
+                                : Colors.black26,
+                            foregroundColor: _cameraOn
+                                ? _callDockInk
+                                : Colors.white,
+                          ),
+                          icon: Icon(
+                            _cameraOn
+                                ? Icons.videocam_rounded
+                                : Icons.videocam_off_outlined,
+                          ),
+                          onPressed: _toggleCamera,
                         ),
-                        LinearProgressIndicator(value: _modelProgress),
+                        PopupMenuButton<String>(
+                          tooltip: '通话选项',
+                          icon: const Icon(
+                            Icons.more_horiz,
+                            color: Colors.white,
+                          ),
+                          onSelected: (value) {
+                            if (value == 'shape') _chooseBodyShape();
+                            if (value == 'wall') _chooseWallpaper();
+                            if (value == 'frame') {
+                              setState(() => _fullBody = !_fullBody);
+                              _sendStageFraming();
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'wall',
+                              child: Text('通话背景'),
+                            ),
+                            if (_stageReady)
+                              PopupMenuItem(
+                                value: 'frame',
+                                child: Text(_fullBody ? '半身取景' : '全身取景'),
+                              ),
+                            if (_stageReady && _canChangeBodyShape)
+                              const PopupMenuItem(
+                                value: 'shape',
+                                child: Text('体型'),
+                              ),
+                          ],
+                        ),
+                        if (!_composerExpanded)
+                          IconButton(
+                            color: Colors.white,
+                            tooltip: '结束通话',
+                            onPressed: () => Navigator.pop(context),
+                            icon: const Icon(Icons.call_end),
+                          ),
                       ],
                     ),
                   ),
-                if (_modelFailed)
-                  TextButton(
-                    onPressed: () async {
-                      final server = _assetServer;
-                      setState(() => _assetServer = null);
-                      await server?.close();
-                      if (mounted) await _startStage();
-                    },
-                    child: const Text('重试加载 Live2D'),
-                  ),
-                Expanded(
-                  child: PetCallStage(
-                    figure: _buildFigure(),
-                    headBounds: _stageReady ? _headBounds : null,
-                    keyboardInset: max(
-                      0.0,
-                      MediaQuery.viewInsetsOf(context).bottom -
-                          MediaQuery.viewPaddingOf(context).bottom,
-                    ),
-                    bubble: _buildBubble(),
-                    dock: _composerExpanded
-                        ? _buildComposer(context)
-                        : PetCallInputButton(
-                            onPressed: () =>
-                                setState(() => _composerExpanded = true),
+                  if (_modelProgress != null && !_stageReady)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        children: [
+                          const Text(
+                            '正在准备 Live2D 形象',
+                            style: TextStyle(color: Colors.white70),
                           ),
+                          LinearProgressIndicator(value: _modelProgress),
+                        ],
+                      ),
+                    ),
+                  if (_modelFailed)
+                    TextButton(
+                      onPressed: () async {
+                        final server = _assetServer;
+                        setState(() => _assetServer = null);
+                        await server?.close();
+                        if (mounted) await _startStage();
+                      },
+                      child: const Text('重试加载 Live2D'),
+                    ),
+                  Expanded(
+                    child: PetCallStage(
+                      figure: _buildFigure(),
+                      headBounds: _stageReady ? _headBounds : null,
+                      keyboardInset: max(
+                        0.0,
+                        MediaQuery.viewInsetsOf(context).bottom -
+                            MediaQuery.viewPaddingOf(context).bottom,
+                      ),
+                      bubble: _buildBubble(),
+                      dock: _composerExpanded
+                          ? _buildComposer(context)
+                          : _callControls(),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1264,14 +1585,8 @@ class _PetCallState extends State<_PetCall>
                 scale: 1 + .035 * sin(_pose.value * pi),
                 child: child,
               ),
-              child: CompanionAvatar(
-                id: widget.companion,
-                name: widget.title,
-                fullResolution: true,
-                size: min(
-                  constraints.maxWidth * .82,
-                  constraints.maxHeight * .85,
-                ),
+              child: widget.portrait(
+                min(constraints.maxWidth * .60, constraints.maxHeight * .64),
               ),
             ),
           ),
@@ -1286,6 +1601,13 @@ class _PetCallState extends State<_PetCall>
           creationParams: {'url': server.url},
           creationParamsCodec: const StandardMessageCodec(),
           onPlatformViewCreated: _stageCreated,
+        ),
+      if (_cameraOn)
+        _CallCameraPanel(
+          key: _cameraKey,
+          room: widget.room,
+          api: widget.api,
+          onClose: _closeCamera,
         ),
     ],
   );
@@ -1354,7 +1676,7 @@ class _PetCallState extends State<_PetCall>
   );
 
   Widget _buildInputBar(BuildContext context) => Material(
-    color: const Color(0xfffbfdff),
+    color: const Color(0xfffdfefd),
     surfaceTintColor: Colors.transparent,
     shadowColor: const Color(0x660b2940),
     elevation: 4,
@@ -1382,16 +1704,16 @@ class _PetCallState extends State<_PetCall>
                 controller: _text,
                 autofocus: true,
                 textInputAction: TextInputAction.send,
-                cursorColor: const Color(0xff285b8a),
-                style: const TextStyle(color: Color(0xff21364f), fontSize: 15),
+                cursorColor: _callDockInk,
+                style: const TextStyle(color: Color(0xff202525), fontSize: 15),
                 onSubmitted: (_) => _send(),
-                decoration: const InputDecoration(
-                  hintText: '发消息…',
+                decoration: InputDecoration(
+                  hintText: _cameraOn ? '问问眼前的画面…' : '发消息…',
                   hintMaxLines: 1,
-                  hintStyle: TextStyle(color: Color(0xff61778e)),
+                  hintStyle: const TextStyle(color: Color(0xff626b6a)),
                   isDense: true,
                   filled: false,
-                  contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
@@ -1429,10 +1751,10 @@ class _PetCallState extends State<_PetCall>
               valueListenable: _text,
               builder: (_, draft, _) => IconButton.filled(
                 style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xff285b8a),
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: const Color(0xffe3ecf5),
-                  disabledForegroundColor: const Color(0xff617b95),
+                  backgroundColor: const Color(0xffe4efeb),
+                  foregroundColor: const Color(0xff264f45),
+                  disabledBackgroundColor: const Color(0xfff1f3f3),
+                  disabledForegroundColor: const Color(0xff88918e),
                 ),
                 tooltip: '发送',
                 onPressed:

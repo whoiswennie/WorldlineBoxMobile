@@ -86,39 +86,60 @@ class CompanionAvatar extends StatelessWidget {
     required this.name,
     this.size = 42,
     this.fullResolution = false,
+    this.bytes,
   });
   final String id;
   final String name;
   final double size;
   final bool fullResolution;
+  final Uint8List? bytes;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final fallback = Center(
-      child: Text(
-        name.characters.firstOrNull ?? '·',
-        style: TextStyle(color: _accent, fontSize: size * .38),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          name.trim().characters.firstOrNull ?? '·',
+          style: TextStyle(
+            color: colors.onSurfaceVariant,
+            fontWeight: FontWeight.w600,
+            fontSize: size * .38,
+          ),
+        ),
       ),
     );
     final portraitId = id == 'builtin-dafeiyu' ? 'deepseek-sister' : id;
-    return SizedBox.square(
-      dimension: size,
-      child: ClipOval(
-        child: ColoredBox(
-          color: const Color(0xffeae4f4),
-          child: _portraitIds.contains(portraitId)
-              ? Image.asset(
-                  'assets/portraits/$portraitId.png',
-                  fit: BoxFit.cover,
-                  cacheWidth: fullResolution ? null : 160,
-                  filterQuality: fullResolution
-                      ? FilterQuality.high
-                      : FilterQuality.low,
-                  errorBuilder: (_, _, _) => fallback,
-                )
-              : fallback,
-        ),
+    return Container(
+      width: size,
+      height: size,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color:
+            bytes != null || id == 'user' || _portraitIds.contains(portraitId)
+            ? colors.surface
+            : colors.surfaceContainer,
+        border: Border.all(color: colors.outlineVariant),
       ),
+      child: bytes != null
+          ? Image.memory(
+              bytes!,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => fallback,
+            )
+          : _portraitIds.contains(portraitId)
+          ? Image.asset(
+              'assets/portraits/$portraitId.png',
+              fit: BoxFit.cover,
+              cacheWidth: fullResolution ? null : 160,
+              filterQuality: fullResolution
+                  ? FilterQuality.high
+                  : FilterQuality.low,
+              errorBuilder: (_, _, _) => fallback,
+            )
+          : fallback,
     );
   }
 }
@@ -145,6 +166,7 @@ String _progressLabel(String? phase) => switch (phase) {
   'retrying' => '正在恢复连接',
   'reconciling' => '正在核实先前操作',
   'waiting-answer' => '等待你的回复',
+  'waiting-approval' => '等待你的确认',
   _ => '等待处理',
 };
 
@@ -174,6 +196,7 @@ class _AnswerDialogState extends State<AnswerDialog> {
           const SizedBox(height: 12),
           TextField(
             controller: _text,
+            onChanged: (_) => setState(() {}),
             autofocus: true,
             minLines: 1,
             maxLines: 6,
@@ -189,7 +212,9 @@ class _AnswerDialogState extends State<AnswerDialog> {
         child: const Text('取消'),
       ),
       FilledButton(
-        onPressed: () => Navigator.pop(context, _text.text.trim()),
+        onPressed: _text.text.trim().isEmpty
+            ? null
+            : () => Navigator.pop(context, _text.text.trim()),
         child: const Text('回答'),
       ),
     ],
@@ -274,6 +299,7 @@ class _TopicBarState extends State<_TopicBar> {
   }
 
   Future<Json?> _pickTopic(MobileApi api) async {
+    FocusScope.of(context).unfocus();
     final result = await api.request('topic.list', {
       'conversationId': widget.room,
       'mode': 'all',
@@ -283,6 +309,8 @@ class _TopicBarState extends State<_TopicBar> {
     final selection = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
       builder: (_) => TopicPicker(
         api: api,
         room: widget.room,
@@ -343,104 +371,146 @@ class _TopicBarState extends State<_TopicBar> {
         topicId != null &&
         (phase == null || phase == 'idle') &&
         objects(widget.runtime['running']).isEmpty;
-    final foreground = widget.inCall ? _callDockInk : _accent;
+    final colors = Theme.of(context).colorScheme;
+    final foreground = widget.inCall ? _callDockInk : colors.onSurfaceVariant;
+    final title = _topic['title'] as String?;
+    final topicLabel = _busy == 'topic.select'
+        ? '读取中…'
+        : title == null || title.trim().isEmpty
+        ? '选择话题'
+        : title;
     final style = TextButton.styleFrom(
       foregroundColor: foreground,
       disabledForegroundColor: widget.inCall ? const Color(0xff73879b) : null,
-      textStyle: widget.inCall
-          ? const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)
-          : null,
-      padding: EdgeInsets.symmetric(horizontal: widget.inCall ? 6 : 8),
-      minimumSize: const Size(36, 42),
+      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      minimumSize: const Size(40, 42),
       tapTargetSize: widget.inCall ? MaterialTapTargetSize.shrinkWrap : null,
     );
+    final compactLabel = compacting ? '压缩中…' : '压缩';
     return Container(
-      margin: widget.inCall
-          ? EdgeInsets.zero
-          : const EdgeInsets.fromLTRB(10, 3, 10, 0),
-      padding: EdgeInsets.symmetric(horizontal: widget.inCall ? 5 : 3),
-      decoration: BoxDecoration(
-        color: widget.inCall
-            ? const Color(0xfaf1f7fc)
-            : const Color(0xfff0ebf8),
-        borderRadius: BorderRadius.circular(12),
-        border: widget.inCall ? Border.all(color: _callDockBorder) : null,
-      ),
-      child: Row(
-        children: [
-          TextButton.icon(
-            style: style,
-            onPressed: enabled ? () => _run('topic.new', _newTopic) : null,
-            icon: const Icon(Icons.add, size: 18),
-            label: Text(_busy == 'topic.new' ? '新建中…' : '新话题'),
-          ),
-          Expanded(
-            child: TextButton(
-              style: style,
-              onPressed: enabled
-                  ? () => _run('topic.select', _pickTopic)
-                  : null,
-              child: Row(
-                children: [
-                  const Icon(Icons.history, size: 17),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      _topic['title'] as String? ?? '选择话题',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+      padding: widget.inCall ? const EdgeInsets.symmetric(horizontal: 4) : null,
+      decoration: widget.inCall
+          ? BoxDecoration(
+              color: const Color(0xfafafbfa),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _callDockBorder),
+            )
+          : null,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final group = widget.members.length > 1;
+          final iconOnly =
+              box.maxWidth < (group ? 374 : 330) ||
+              MediaQuery.textScalerOf(context).scale(13) > 16;
+          final showPercent =
+              percent != null &&
+              box.maxWidth > (group ? 290 : 245) &&
+              MediaQuery.textScalerOf(context).scale(12) <= 18;
+          return Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  style: style.copyWith(alignment: Alignment.centerLeft),
+                  onPressed: enabled
+                      ? () => _run('topic.select', _pickTopic)
+                      : null,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.history_rounded, size: 18),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          topicLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const Icon(Icons.keyboard_arrow_down_rounded, size: 17),
+                    ],
                   ),
-                  const Icon(Icons.keyboard_arrow_down, size: 16),
-                ],
-              ),
-            ),
-          ),
-          if (widget.members.length > 1)
-            PopupMenuButton<String>(
-              tooltip: '选择要压缩的伙伴',
-              enabled: enabled,
-              iconColor: foreground,
-              icon: const Icon(Icons.people_outline, size: 18),
-              onSelected: (id) => setState(() => _memberId = id),
-              itemBuilder: (_) => [
-                for (final person in widget.members)
-                  CheckedPopupMenuItem(
-                    value: person['id'] as String,
-                    checked: person['id'] == memberId,
-                    child: Text(person['name'] as String? ?? '伙伴'),
-                  ),
-              ],
-            ),
-          TextButton.icon(
-            style: style,
-            onPressed: canCompact
-                ? () => _run(
-                    'topic.compact',
-                    (api) => _compact(api, topicId, memberId),
-                  )
-                : null,
-            icon: compacting
-                ? const SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.auto_awesome_outlined, size: 16),
-            label: Text(compacting ? '压缩中…' : '压缩'),
-          ),
-          if (percent != null)
-            Tooltip(
-              message: '当前话题上下文占用',
-              child: Padding(
-                padding: const EdgeInsets.only(right: 5),
-                child: Text(
-                  '$percent%',
-                  style: TextStyle(color: foreground, fontSize: 12),
                 ),
               ),
-            ),
-        ],
+              Tooltip(
+                message: '新话题',
+                excludeFromSemantics: !iconOnly,
+                child: TextButton(
+                  style: style,
+                  onPressed: enabled
+                      ? () => _run('topic.new', _newTopic)
+                      : null,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_busy == 'topic.new')
+                        const SizedBox.square(
+                          dimension: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        const Icon(Icons.add_rounded, size: 19),
+                      if (!iconOnly) const Text('新话题'),
+                    ],
+                  ),
+                ),
+              ),
+              if (group)
+                PopupMenuButton<String>(
+                  tooltip: '选择要压缩的伙伴',
+                  enabled: enabled,
+                  iconColor: foreground,
+                  icon: const Icon(Icons.people_outline, size: 19),
+                  onSelected: (id) => setState(() => _memberId = id),
+                  itemBuilder: (_) => [
+                    for (final person in widget.members)
+                      CheckedPopupMenuItem(
+                        value: person['id'] as String,
+                        checked: person['id'] == memberId,
+                        child: Text(person['name'] as String? ?? '伙伴'),
+                      ),
+                  ],
+                ),
+              Tooltip(
+                message: percent == null
+                    ? '压缩话题上下文'
+                    : '压缩话题上下文，当前已使用 $percent%',
+                child: TextButton(
+                  style: style,
+                  onPressed: canCompact
+                      ? () => _run(
+                          'topic.compact',
+                          (api) => _compact(api, topicId, memberId),
+                        )
+                      : null,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (compacting)
+                        const SizedBox.square(
+                          dimension: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        const Icon(Icons.auto_awesome_outlined, size: 16),
+                      if (!iconOnly) ...[
+                        const SizedBox(width: 4),
+                        Text(compactLabel),
+                      ],
+                      if (showPercent) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '$percent%',
+                          style: TextStyle(fontSize: 12, color: foreground),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -466,6 +536,7 @@ class _TopicPickerState extends State<TopicPicker> {
   late final List<Json> _topics = objects(widget.initial['topics']);
   late String? _next = widget.initial['nextTopicCursor'] as String?;
   bool _busy = false;
+  String _query = '';
   String? _error;
 
   Future<void> _more() async {
@@ -493,53 +564,126 @@ class _TopicPickerState extends State<TopicPicker> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .64,
-      child: Column(
-        children: [
-          ListTile(
-            title: const Text(
-              '话题',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            ),
-            trailing: TextButton.icon(
-              onPressed: () => Navigator.pop(context, ''),
-              icon: const Icon(Icons.add),
-              label: const Text('新话题'),
-            ),
-          ),
-          if (widget.initial['topicListStale'] == true)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Text('当前显示电脑已同步的话题。'),
-            ),
-          Expanded(
-            child: ListView(
-              children: [
-                ..._topics.map(
-                  (topic) => ListTile(
-                    title: Text(topic['title'] as String? ?? '话题'),
-                    selected: topic['id'] == widget.current,
-                    leading: Icon(
-                      topic['id'] == widget.current
-                          ? Icons.check
-                          : Icons.chat_bubble_outline,
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final filtered = _topics
+        .where(
+          (topic) =>
+              (topic['title'] as String? ?? '').toLowerCase().contains(_query),
+        )
+        .toList();
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: FractionallySizedBox(
+          heightFactor: .78,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 10, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '切换话题',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    onTap: () => Navigator.pop(context, topic['id'] as String),
-                  ),
+                    TextButton.icon(
+                      onPressed: () => Navigator.pop(context, ''),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('新话题'),
+                    ),
+                  ],
                 ),
-                if (_error != null) Center(child: Text(_error!)),
-                if (_next != null)
-                  TextButton(
-                    onPressed: _busy ? null : _more,
-                    child: Text(_busy ? '正在读取…' : '更多话题'),
-                  ),
-              ],
-            ),
+              ),
+              Expanded(
+                child: ListView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+                  children: [
+                    if (_topics.length > 6 ||
+                        _next != null ||
+                        _query.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: TextField(
+                          onChanged: (text) => setState(
+                            () => _query = text.trim().toLowerCase(),
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: '搜索已加载的话题',
+                            prefixIcon: Icon(Icons.search_rounded),
+                          ),
+                        ),
+                      ),
+                    if (widget.initial['topicListStale'] == true)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text('当前显示电脑已同步的话题。'),
+                      ),
+                    if (filtered.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          _query.isEmpty ? '还没有话题，点右上角新建' : '未找到相关话题',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                      ),
+                    for (final topic in filtered)
+                      ListTile(
+                        title: Text(
+                          topic['title'] as String? ?? '话题',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        selected: topic['id'] == widget.current,
+                        selectedTileColor: colors.primaryContainer,
+                        selectedColor: colors.onPrimaryContainer,
+                        leading: Icon(
+                          topic['id'] == widget.current
+                              ? Icons.check_circle_outline_rounded
+                              : Icons.chat_bubble_outline_rounded,
+                          size: 20,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        onTap: () =>
+                            Navigator.pop(context, topic['id'] as String),
+                      ),
+                    if (_error != null)
+                      Text(_error!, style: TextStyle(color: colors.error)),
+                    if (_next != null)
+                      TextButton(
+                        onPressed: _busy ? null : _more,
+                        child: Text(
+                          _busy
+                              ? '正在读取…'
+                              : _error != null
+                              ? '重试'
+                              : '加载更多话题',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

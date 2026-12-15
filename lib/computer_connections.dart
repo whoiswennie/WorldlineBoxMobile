@@ -55,9 +55,11 @@ class ComputerConnections {
     try {
       final next = await api.readHostProfile();
       if ((next.name != api.profile.name ||
+              next.addressRecovery != api.profile.addressRecovery ||
               next.remoteHost != api.profile.remoteHost) &&
           identical(_connections[api.profile.fingerprint], api)) {
         api.profile = next;
+        _targets[next.fingerprint] = next;
         await store.update(api.profile);
       }
     } catch (_) {
@@ -75,13 +77,15 @@ class ComputerConnections {
         return;
       }
       _connections[id] = api;
+      _targets[id] = api.profile;
       await store.update(api.profile);
       if (!identical(_connections[id], api)) return;
       api
           .events(null)
           .listen(
             (event) {
-              if (event['type'] == 'ready' && identical(_connections[id], api)) {
+              if (event['type'] == 'ready' &&
+                  identical(_connections[id], api)) {
                 online.value = {...online.value, id};
               }
             },

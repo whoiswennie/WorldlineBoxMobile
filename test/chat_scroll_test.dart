@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file/memory.dart';
+import 'package:crypto/crypto.dart';
 // Use the same Material widgets as the application.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:worldlinebox_mobile/app_brand.dart';
 import 'package:worldlinebox_mobile/chat.dart';
 import 'package:worldlinebox_mobile/computer_connection.dart';
 import 'package:worldlinebox_mobile/mobile_api.dart';
@@ -32,6 +35,45 @@ Json message(int i, String content, {List<Json>? cards}) => {
 
 class _ChatApi extends Fake implements MobileApi {
   final messages = <Json>[];
+  final members = <Json>[];
+  final sentRequests = <Json>[];
+  final appRequests = <String>[];
+  final traceRequests = <Json>[];
+  final answers = <Json>[];
+  final approvals = <Json>[], pending = <Json>[];
+  static const image =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  int stickerReads = 0, posterReads = 0;
+  @override
+  Future<Json> stickerPreviews(
+    String room,
+    String packId,
+    List<String> ids,
+  ) async {
+    posterReads++;
+    return {for (final id in ids) id: image};
+  }
+
+  @override
+  Future<Json> stickers(String room, {String? packId}) async {
+    stickerReads++;
+    return {
+      'stickers': [
+        {
+          'id': packId,
+          'name': packId == 'a' ? '打招呼' : '猫爪',
+          'originalName': '$packId.png',
+          'previewUrl': 'preview',
+          'kind': 'sticker',
+          'mimeType': 'image/png',
+          'packId': packId,
+          'size': base64Decode(image).length,
+          'sha256': sha256.convert(base64Decode(image)).toString(),
+        },
+      ],
+    };
+  }
+
   Json? runtime = {
     'apps': ['music', 'video'],
   };
@@ -71,7 +113,39 @@ class _ChatApi extends Fake implements MobileApi {
   Future<void> close() => updates.close();
   @override
   Future<Json> request(String type, [Json fields = const {}]) async {
+    if (type == 'execution.answer') {
+      answers.add(fields);
+      pending.clear();
+      return {};
+    }
+    if (type == 'execution.trace') {
+      traceRequests.add(fields);
+      return {
+        'steps': [
+          {
+            'id': 'earlier',
+            'title': '失败的操作',
+            'failed': true,
+            'type': 'tool_result',
+          },
+        ],
+      };
+    }
+    if (type == 'execution.approval') {
+      approvals.add(fields);
+      pending.clear();
+      return {};
+    }
+    if (type == 'app.connect' || type == 'app.detach') {
+      final id = fields['appId'] as String;
+      appRequests.add(id);
+      final apps = (runtime!['apps'] as List).toSet();
+      type == 'app.connect' ? apps.add(id) : apps.remove(id);
+      runtime!['apps'] = apps.toList();
+      return {};
+    }
     if (type == 'message.send') {
+      sentRequests.add(fields);
       final sent = message(messages.length, fields['content'] as String);
       messages.add(sent);
       return {'message': sent};
@@ -82,12 +156,25 @@ class _ChatApi extends Fake implements MobileApi {
     return {
       'snapshot': {
         'conversations': [
-          {'id': 'room', 'title': '测试会话', 'kind': 'group'},
+          {
+            'id': 'room',
+            'title': '测试会话',
+            'kind': 'group',
+            'memberIds': members.map((m) => m['id']).toList(),
+          },
         ],
-        'companions': [],
+        'companions': members,
+        if (room != null) ...{
+          'packsVersion': 'index',
+          'stickerPacks': [
+            {'id': 'a', 'name': '常用', 'revision': 'first', 'count': 1},
+            {'id': 'b', 'name': '猫猫', 'revision': 'second', 'count': 1},
+          ],
+        },
         'inbox': {'cursor': 0},
         'hasMore': true,
         'chatRuntime': ?runtime,
+        'pendingActions': pending.toList(),
         if (room != null) 'messages': messages,
       },
     };
@@ -120,6 +207,8 @@ Future<void> _withRoom(
       );
       await tester.pumpWidget(
         MaterialApp(
+          theme: mobileTheme(Brightness.light),
+          darkTheme: mobileTheme(Brightness.dark),
           home: CompanionWorkspace(
             profile: const HostProfile(
               host: 'localhost',
@@ -152,13 +241,269 @@ Future<void> _withRoom(
         path.startsWith('/support') || path.startsWith('/cache')
         ? fs.directory(path)
         : host.run(() => Directory(path)),
-    createFile: (path) => path.startsWith('/support')
+    createFile: (path) =>
+        path.startsWith('/support') || path.startsWith('/cache')
         ? fs.file(path)
         : host.run(() => File(path)),
   );
 }
 
 void main() {
+  test(
+    'guidance and review anchor the reply without changing history cursors',
+    () {
+      final rows = [
+        message(0, '画一条鱼'),
+        {
+          ...message(1, '画好了'),
+          'senderId': 'bot',
+          'rank': 3,
+          'flow': [
+            {
+              'key': 'note',
+              'rank': 2,
+              'item': {'kind': 'progress'},
+            },
+            {
+              'key': 'review',
+              'rank': 3,
+              'item': {'kind': 'approval'},
+            },
+          ],
+        },
+        {...message(2, '鲸鱼'), 'guidance': true},
+      ];
+      expect(chatDisplayRows(rows, group: false).map((e) => e['id']), [
+        'message-0',
+        'event:note',
+        'message-2',
+        'event:review',
+        'message-1',
+      ]);
+      expect(rows[1]['sequence'], 2);
+    },
+  );
+
+  for (final remote in [false, true]) {
+    testWidgets(
+      'native approval bound to pending request, handled on ${remote ? 'PC' : 'phone'}',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 760);
+        addTearDown(tester.view.reset);
+        final api = _ChatApi();
+        api.pending.add({
+          'kind': 'approval',
+          'text': '画图',
+          'id': 'q',
+          'messageId': 'message-0',
+          'scope': 'application',
+        });
+        api.messages.add({
+          ...message(0, ''),
+          'senderId': 'bot',
+          'status': 'running',
+          'progress': {'phase': 'waiting-approval'},
+        });
+        await _withRoom(tester, api, () async {
+          await tester.tap(find.textContaining('等待确认 ·'));
+          await tester.pumpAndSettle();
+          expect(find.text('允许本会话'), findsOneWidget);
+          if (remote) {
+            api.pending.clear();
+            api.updates.add({'type': 'changed'});
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 250));
+            await tester.pumpAndSettle();
+            expect(find.text('请求已结束'), findsOneWidget);
+            expect(find.text('允许本会话'), findsNothing);
+            expect(api.approvals, isEmpty);
+            await tester.tap(find.text('关闭'));
+          } else {
+            await tester.tap(find.text('拒绝'));
+            await tester.pumpAndSettle();
+            expect(api.approvals.single, {
+              'messageId': 'message-0',
+              'approvalId': 'q',
+              'approved': false,
+            });
+          }
+          await tester.pumpAndSettle();
+          expect(find.textContaining('等待确认 ·'), findsNothing);
+        });
+      },
+    );
+  }
+  testWidgets(
+    'answer requests stay accessible even when their row left the recent page',
+    (tester) async {
+      final api = _ChatApi();
+      api.pending.add({
+        'kind': 'question',
+        'text': '用什么颜色？',
+        'id': 'question',
+        'messageId': 'older',
+      });
+      await _withRoom(tester, api, () async {
+        await tester.tap(find.textContaining('等待回复 ·'));
+        await tester.pumpAndSettle();
+        expect(find.text('用什么颜色？'), findsOneWidget);
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AnswerDialog),
+            matching: find.byType(TextField),
+          ),
+          '蓝色',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('回答'));
+        await tester.pumpAndSettle();
+        expect(api.answers.single, {
+          'messageId': 'older',
+          'questionId': 'question',
+          'text': '蓝色',
+        });
+        expect(find.textContaining('等待回复 ·'), findsNothing);
+      });
+    },
+  );
+  testWidgets(
+    'native plan review points to DSH without presenting a blanket allow button',
+    (tester) async {
+      final api = _ChatApi();
+      api.pending.add({
+        'kind': 'approval',
+        'nativeIntent': 'plan',
+        'text': '计划审核',
+        'id': 'plan',
+        'messageId': 'older',
+      });
+      await _withRoom(tester, api, () async {
+        await tester.tap(find.textContaining('等待审核 ·'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('阅读并审核计划'), findsOneWidget);
+        expect(find.text('允许本次'), findsNothing);
+        expect(find.text('允许本会话'), findsNothing);
+      });
+    },
+  );
+  testWidgets('chat shows highlights on demand and filters failures', (
+    tester,
+  ) async {
+    final api = _ChatApi();
+    api.messages.add({
+      ...message(0, '完成'),
+      'senderId': 'bot',
+      'execution': {
+        'truncated': true,
+        'steps': [
+          {
+            'id': 'last',
+            'title': '打开画图',
+            'highlight': true,
+            'type': 'tool_call',
+          },
+        ],
+      },
+    });
+    await _withRoom(tester, api, () async {
+      expect(api.traceRequests, isEmpty);
+      await tester.tap(find.text('查看执行过程'));
+      await tester.pumpAndSettle();
+      expect(api.traceRequests.single, {
+        'conversationId': 'room',
+        'messageId': 'message-0',
+      });
+      expect(find.text('打开画图'), findsOneWidget);
+      expect(find.text('失败的操作'), findsNothing);
+      await tester.tap(find.text('异常'));
+      await tester.pumpAndSettle();
+      expect(find.text('失败的操作'), findsOneWidget);
+    });
+  });
+  testWidgets('only supported apps appear in old rooms, badges and toggles', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 760);
+    addTearDown(tester.view.reset);
+    final api = _ChatApi();
+    api.runtime = {
+      'apps': ['music', 'cabin-world', 'music', 'unknown'],
+    };
+    api.messages.addAll([
+      {
+        ...message(0, '保留这条消息'),
+        'apps': ['cabin-world', 'music'],
+      },
+      message(
+        1,
+        '',
+        cards: [
+          {'kind': 'cabin-world', 'id': 'old', 'title': '旧卡片'},
+        ],
+      ),
+    ]);
+    await _withRoom(tester, api, () async {
+      expect(find.text('保留这条消息'), findsOneWidget);
+      expect(find.text('旧卡片'), findsNothing);
+      expect(find.text('音乐'), findsOneWidget);
+      final apps = find.byTooltip('聊天应用');
+      expect(
+        find.descendant(of: apps, matching: find.text('1')),
+        findsOneWidget,
+      );
+      await tester.tap(apps);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('小屋世界'), findsNothing);
+      expect(find.byType(SwitchListTile), findsNWidgets(5));
+      for (final id in ['box', 'browser', 'asset-manager', 'music', 'video']) {
+        expect(find.byKey(ValueKey('app-$id')), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('app-video')));
+      await tester.pumpAndSettle();
+      expect(api.appRequests, ['video']);
+      await tester.tap(find.byKey(const ValueKey('app-box')));
+      await tester.pumpAndSettle();
+      expect(api.appRequests, ['video', 'box']);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: apps, matching: find.text('3')),
+        findsOneWidget,
+      );
+    });
+  });
+
+  testWidgets(
+    'directory searches group members and shows the draft after leaving a room',
+    (tester) async {
+      final api = _ChatApi()..members.add({'id': 'guest', 'name': '风铃'});
+      await _withRoom(tester, api, () async {
+        await tester.enterText(find.byType(TextField), '明天见');
+        await tester.tap(find.byTooltip('返回伙伴'));
+        await tester.pumpAndSettle();
+        expect(find.text('草稿 · 明天见'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), '风铃');
+        await tester.pumpAndSettle();
+        expect(find.text('测试会话'), findsOneWidget);
+        await tester.tap(find.text('联系人'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('entry-guest')), findsOneWidget);
+        await tester.tap(find.byTooltip('清除搜索'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('未读'));
+        await tester.pumpAndSettle();
+        expect(find.text('消息都读完了'), findsOneWidget);
+        await tester.tap(find.text('查看全部消息'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('测试会话'));
+        await tester.pumpAndSettle();
+        expect(find.text('明天见'), findsOneWidget);
+      });
+    },
+  );
+
   testWidgets(
     'opens a room at the newest message after loading and on re-entry',
     (tester) async {
@@ -171,10 +516,18 @@ void main() {
       await _withRoom(tester, api, () async {
         final latest = find.text('最后一条消息').hitTestable();
         expect(latest, findsOneWidget);
+        expect(find.byTooltip('回到最新'), findsNothing);
         final timeline = find.byKey(const ValueKey('room')).first;
         final list = find
             .descendant(of: timeline, matching: find.byType(Scrollable))
             .first;
+        await tester.drag(list, const Offset(0, 1100));
+        await tester.pumpAndSettle();
+        expect(latest, findsNothing);
+        await tester.tap(find.byTooltip('回到最新'));
+        await tester.pumpAndSettle();
+        expect(latest, findsOneWidget);
+        expect(find.byTooltip('回到最新'), findsNothing);
         await tester.drag(list, const Offset(0, 1100));
         await tester.pumpAndSettle();
         expect(latest, findsNothing);
@@ -183,6 +536,116 @@ void main() {
         await tester.tap(find.text('测试会话'));
         await tester.pumpAndSettle();
         expect(latest, findsOneWidget);
+      });
+    },
+  );
+
+  testWidgets('sticker-only message is previewed, removable and sendable', (
+    tester,
+  ) async {
+    final api = _ChatApi();
+    await _withRoom(tester, api, () async {
+      bool enabled() =>
+          tester
+              .widget<IconButton>(
+                find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
+              )
+              .onPressed !=
+          null;
+      expect(enabled(), isFalse);
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.pump();
+      expect(enabled(), isFalse);
+      await tester.tap(find.byTooltip('表情'));
+      await tester.pumpAndSettle();
+      expect(find.text('打招呼'), findsOneWidget);
+      expect(find.byType(GridView), findsOneWidget);
+      expect(find.text('a.png'), findsNothing);
+      await tester.tap(find.text('猫猫'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('猫爪'));
+      await tester.pumpAndSettle();
+      expect(enabled(), isTrue);
+      expect(find.byType(InputChip), findsOneWidget);
+      await tester.tap(find.byTooltip('移除猫爪'));
+      await tester.pumpAndSettle();
+      expect(enabled(), isFalse);
+      await tester.tap(find.byTooltip('表情'));
+      await tester.pumpAndSettle();
+      expect(find.text('猫爪'), findsOneWidget);
+      await tester.tap(find.text('常用'));
+      await tester.pumpAndSettle();
+      expect(api.stickerReads, 2);
+      expect(api.posterReads, 1);
+      await tester.tap(find.text('打招呼'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(api.sentRequests.single['attachmentIds'], ['a']);
+      expect(api.sentRequests.single['delivery'], 'steer');
+      expect(enabled(), isFalse);
+    });
+  });
+
+  testWidgets(
+    'small screens keep draft and send action accessible above the keyboard',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 620);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = _ChatApi();
+      api.members.addAll([
+        {'id': 'a', 'name': '一位名字很长的伙伴'},
+        {'id': 'b', 'name': '另一位伙伴'},
+      ]);
+      api.runtime = {
+        'topic': {'title': '这是一个标题比较长的聊天话题', 'id': 'news'},
+        'contexts': {
+          'a': {
+            'pressure': {'projectedTokens': 50, 'contextWindow': 100},
+          },
+        },
+        'running': [
+          {'id': 'task', 'topicId': 'news'},
+        ],
+        'queued': [
+          {'messageId': 'next', 'content': '等我一下'},
+        ],
+      };
+      api.messages.add({
+        ...message(0, '今天的天气很好！'),
+        'senderId': 'a',
+        'senderName': '一位名字很长的伙伴',
+        'createdAt': DateTime.now().toIso8601String(),
+      });
+      await _withRoom(tester, api, () async {
+        expect(find.byTooltip('排队发送，等当前回复结束'), findsOneWidget);
+        await tester.tap(find.byTooltip('添加附件'));
+        await tester.pumpAndSettle();
+        expect(find.text('手机相册').hitTestable(), findsOneWidget);
+        expect(find.text('录像'), findsOneWidget);
+        await tester.tapAt(const Offset(4, 4));
+        await tester.pumpAndSettle();
+        const draft = '多行内容测试\n附带第二行说明\n第三行';
+        await tester.enterText(find.byType(TextField), draft);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 290);
+        for (final size in [const Size(320, 620), const Size(620, 410)]) {
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text(draft), findsOneWidget);
+          expect(find.byType(TextField).hitTestable(), findsOneWidget);
+          expect(
+            tester
+                .widget<TextField>(find.byType(TextField))
+                .focusNode!
+                .hasFocus,
+            isTrue,
+          );
+          expect(find.byTooltip('发送').hitTestable(), findsOneWidget);
+        }
       });
     },
   );
@@ -228,6 +691,7 @@ void main() {
         expect(created, hasLength(1));
         final music = created.single;
         await tester.enterText(find.byType(TextField), '继续聊天');
+        await tester.pump();
         await tester.tap(find.byTooltip('发送'));
         await tester.pumpAndSettle();
         expect(api.messages.last['content'], '继续聊天');

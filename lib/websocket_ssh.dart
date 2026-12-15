@@ -21,6 +21,8 @@ class WebSocketSsh implements SSHSocket {
         'wss://$host/worldlinebox-ssh',
         customClient: client,
       ).timeout(const Duration(seconds: 18));
+      // The upgraded socket has detached from the HTTP connection pool.
+      client.close();
       final socket = WebSocketSsh._(ws);
       ws.pingInterval = const Duration(seconds: 25);
       ws.listen(

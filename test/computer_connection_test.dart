@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -36,7 +37,9 @@ void main() {
     },
   };
   TestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('a paired PC rename updates an open computer list', (tester) async {
+  testWidgets('a paired PC rename updates an open computer list', (
+    tester,
+  ) async {
     FlutterSecureStorage.setMockInitialValues({});
     final store = ProfileStore();
     final original = legacy.withRoutes(computerName: '旧电脑名称');
@@ -160,6 +163,63 @@ void main() {
       throwsA(isA<MobileException>()),
     );
   });
+  test(
+    'stalled adapters yield to the new address and late sockets close',
+    () async {
+      final stalled = Completer<ComputerRoute>();
+      final attempted = <String>[];
+      final closed = <String>[];
+      final route = await connectComputer<ComputerRoute>(
+        legacy,
+        (route) async {
+          attempted.add(route.host);
+          if (route.local) return stalled.future;
+          if (route.host == legacy.remoteHost) {
+            throw const SocketException('expired');
+          }
+          return route;
+        },
+        discover: (_) async => [
+          for (var i = 1; i < 9; i++) (host: '192.168.1.$i', port: 47832),
+        ],
+        localLead: Duration.zero,
+        recover: () async => 'rotated.example.com',
+        discard: (route) async => closed.add(route.host),
+      ).timeout(const Duration(seconds: 2));
+      expect(route.host, 'rotated.example.com');
+      expect(attempted, [
+        '192.168.1.1',
+        '192.168.1.2',
+        'old.example.com',
+        'rotated.example.com',
+      ]);
+      stalled.complete((host: 'unused', port: 1, local: true));
+      await Future<void>.delayed(Duration.zero);
+      expect(closed, hasLength(2));
+      expect(attempted, hasLength(4));
+    },
+  );
+
+  test(
+    'fast nearby connections and working saved tunnels never need the address service',
+    () async {
+      var reads = 0;
+      for (final nearby in [true, false]) {
+        final result = await connectComputer(
+          legacy,
+          (route) async => route,
+          discover: (_) async =>
+              nearby ? [(host: '192.168.1.2', port: 1234)] : null,
+          recover: () async {
+            reads++;
+            return null;
+          },
+        );
+        expect(result.local, nearby);
+      }
+      expect(reads, 0);
+    },
+  );
   test(
     'remote fallback retains local routes and skips stale LAN hints on cellular',
     () async {

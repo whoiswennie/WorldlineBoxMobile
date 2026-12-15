@@ -6,6 +6,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:worldlinebox_mobile/pairing.dart';
 
 void main() {
+  test(
+    'keeps distinct endpoints for one pinned computer, including different ports on one IP',
+    () {
+      final service = {
+        'name': 'lhw',
+        'host': '10.21.60.157',
+        'port': 47832,
+        'fingerprint': 'SHA256:${'A' * 43}',
+      };
+      final computers = nearbyComputers([
+        service,
+        service,
+        {...service, 'port': 50123},
+        {...service, 'host': '192.168.10.1'},
+        {...service, 'port': 0},
+      ]);
+      expect(computers.single.routes, {
+        (host: '10.21.60.157', port: 47832),
+        (host: '10.21.60.157', port: 50123),
+        (host: '192.168.10.1', port: 47832),
+      });
+    },
+  );
+
   testWidgets(
     'lists distinct nearby computers, including two with the same name',
     (tester) async {
@@ -18,25 +42,33 @@ void main() {
         'port': 47832,
         'fingerprint': 'SHA256:${'A' * 43}',
       };
-      messenger.setMockMethodCallHandler(
-        channel,
-        (call) async => [
-          first,
-          first,
-          {
-            ...first,
-            'host': '192.168.1.6',
-            'fingerprint': 'SHA256:${'B' * 43}',
-          },
-        ],
-      );
+      var scan = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        scan++;
+        return [
+          if (scan == 1) ...[first, first],
+          if (scan >= 2)
+            {
+              ...first,
+              'host': '192.168.1.6',
+              'fingerprint': 'SHA256:${'B' * 43}',
+            },
+        ];
+      });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await tester.pumpWidget(
         MaterialApp(home: PairingPage(onSave: (_, _) async {})),
       );
       await tester.pumpAndSettle();
+      expect(find.text('工作电脑'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pumpAndSettle();
       expect(find.text('工作电脑'), findsNWidgets(2));
       expect(find.text('192.168.1.5'), findsOneWidget);
+      expect(find.text('192.168.1.6'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pumpAndSettle();
+      expect(find.text('192.168.1.5'), findsNothing);
       expect(find.text('192.168.1.6'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },

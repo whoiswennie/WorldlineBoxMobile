@@ -60,3 +60,10 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    val cameraX = "1.6.1"
+    implementation("androidx.camera:camera-camera2:$cameraX")
+    implementation("androidx.camera:camera-lifecycle:$cameraX")
+    implementation("androidx.camera:camera-view:$cameraX")
+}

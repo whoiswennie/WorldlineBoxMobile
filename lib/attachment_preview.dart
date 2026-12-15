@@ -58,7 +58,9 @@ String _fileSize(int size) => size < 1024
     ? '$size B'
     : size < 1024 * 1024
     ? '${(size / 1024).toStringAsFixed(1)} KB'
-    : '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+    : size < 1024 * 1024 * 1024
+    ? '${(size / (1024 * 1024)).toStringAsFixed(1)} MB'
+    : '${(size / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 
 Future<String?> _saveAttachment(Json args) async {
   final saved = await _filesChannel.invokeMethod<Object?>('quickSave', args);
@@ -140,12 +142,26 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
   Widget _zoom(Widget child) =>
       InteractiveViewer(minScale: 1, maxScale: 6, child: Center(child: child));
   Widget _fallback(String message) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(message),
-        TextButton(onPressed: _open, child: const Text('用其他应用打开')),
-      ],
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.insert_drive_file_outlined,
+            size: 42,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 14),
+          Text(message, textAlign: TextAlign.center),
+          const SizedBox(height: 16),
+          FilledButton.tonalIcon(
+            onPressed: _open,
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: const Text('用其他应用打开'),
+          ),
+        ],
+      ),
     ),
   );
 
@@ -155,16 +171,28 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
     child: Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.args['name'],
+          _attachmentName(widget.args),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IconButton(
-            tooltip: '保存到手机',
-            onPressed: saving ? null : _save,
-            icon: const Icon(Icons.download_outlined),
-          ),
+          if (saving)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  semanticsLabel: '正在保存',
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: '保存到手机',
+              onPressed: _save,
+              icon: const Icon(Icons.download_outlined),
+            ),
         ],
       ),
       body: SafeArea(
@@ -183,8 +211,11 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
                 ? _fallback('无法读取文本。')
                 : snapshot.hasData
                 ? SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: SelectableText(snapshot.data!),
+                    padding: const EdgeInsets.all(20),
+                    child: SelectableText(
+                      snapshot.data!,
+                      style: const TextStyle(fontSize: 16, height: 1.65),
+                    ),
                   )
                 : const Center(child: CircularProgressIndicator()),
           ),
@@ -192,11 +223,17 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
             future: pdf,
             builder: (_, snapshot) {
               if (snapshot.hasError) return _fallback('无法预览此 PDF。');
-              if (snapshot.connectionState != ConnectionState.done ||
-                  snapshot.data == null) {
+              if (snapshot.connectionState != ConnectionState.done) {
                 return const Center(child: CircularProgressIndicator());
               }
-              final count = snapshot.data!['count'] as int;
+              final count = snapshot.data?['count'];
+              final bytes = snapshot.data?['bytes'];
+              if (count is! int ||
+                  count < 1 ||
+                  bytes is! Uint8List ||
+                  bytes.isEmpty) {
+                return _fallback('无法预览此 PDF。');
+              }
               return Column(
                 children: [
                   Expanded(
@@ -204,7 +241,8 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
                       key: ValueKey(page),
                       child: _zoom(
                         Image.memory(
-                          snapshot.data!['bytes'],
+                          bytes,
+                          errorBuilder: (_, _, _) => _fallback('无法显示这一页。'),
                           fit: BoxFit.contain,
                         ),
                       ),

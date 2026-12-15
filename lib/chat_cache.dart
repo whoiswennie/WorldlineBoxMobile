@@ -9,6 +9,7 @@ import 'mobile_api.dart';
 class ChatCache {
   ChatCache(this.identity, {File? file}) : _override = file;
 
+  static const _limit = 4 * 1024 * 1024;
   final String identity;
   final File? _override;
   static final _pending = <String, Future<void>>{};
@@ -26,7 +27,7 @@ class ChatCache {
     try {
       await _pending[_queueKey];
       final file = await _file;
-      if (!await file.exists() || await file.length() > 4 * 1024 * 1024) {
+      if (!await file.exists() || await file.length() > _limit) {
         return {};
       }
       return object(jsonDecode(await file.readAsString()));
@@ -45,27 +46,37 @@ class ChatCache {
     Json outbox = const {},
     Json? inbox,
     Json? transfers,
-  }) => _enqueue((file) async {
-    final payload = jsonEncode({
+  }) async {
+    // Capture one coherent state before waiting for other writes. In particular
+    // the outbox map is mutated as soon as a delivery receipt arrives.
+    final snapshot = <String, dynamic>{
       'directory': directory,
       'own': own,
       'outbox': outbox,
       'inbox': ?inbox,
       'transfers': ?transfers,
-    });
-    final bytes = utf8.encode(payload);
-    if (bytes.length > 4 * 1024 * 1024) {
+    };
+    var bytes = utf8.encode(jsonEncode(snapshot));
+    if (bytes.length > _limit && own.isNotEmpty) {
+      // Display history can be fetched again. Never drop an unsent message,
+      // a staged attachment or a draft to make history fit.
+      snapshot['own'] = const <String, List<Json>>{};
+      bytes = utf8.encode(jsonEncode(snapshot));
+    }
+    if (bytes.length > _limit) {
       throw const FileSystemException('Local cache is full.');
     }
-    final temporary = File('${file.path}.tmp');
-    try {
-      await file.parent.create(recursive: true);
-      await temporary.writeAsBytes(bytes, flush: true);
-      await temporary.rename(file.path);
-    } finally {
-      if (await temporary.exists()) await temporary.delete();
-    }
-  });
+    return _enqueue((file) async {
+      final temporary = File('${file.path}.tmp');
+      try {
+        await file.parent.create(recursive: true);
+        await temporary.writeAsBytes(bytes, flush: true);
+        await temporary.rename(file.path);
+      } finally {
+        if (await temporary.exists()) await temporary.delete();
+      }
+    });
+  }
 
   Future<void> clear() => _enqueue((file) async {
     if (await file.exists()) await file.delete();
