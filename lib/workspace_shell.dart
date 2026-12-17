@@ -16,11 +16,34 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
       ? '连接中'
       : '离线';
 
+  Future<void> _openDeviceChat() async {
+    if (_deviceVisible || _api?.deviceChat != true) return;
+    final id = _profile.fingerprint;
+    _update(() {
+      _deviceVisible = true;
+      _deviceUnread = false;
+    });
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => _DeviceChat(
+            name: _profile.displayName,
+            api: () => mounted && _profile.fingerprint == id ? _api : null,
+          ),
+        ),
+      );
+    } finally {
+      _deviceVisible = false;
+    }
+  }
+
   Widget _workspace(BuildContext context) {
     final room = _room;
     final rooms = objects(_directory['conversations']);
     final current = rooms.where((item) => item['id'] == room).firstOrNull;
     final title = current?['title'] as String? ?? '伙伴';
+    final directId = _roomAvatar(current);
+    final linked = _isLinked(directId);
     final colors = Theme.of(context).colorScheme;
     final expandedText = MediaQuery.textScalerOf(context).scale(18) > 23;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -106,6 +129,14 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
                           ),
                         ),
                       ),
+                      if (linked &&
+                          _online &&
+                          _people[directId]?['linked'] is Map)
+                        Text(
+                          _contactStatus(_people[directId]),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
                       if (!_online && !showConnection)
                         Icon(
                           Icons.cloud_off_outlined,
@@ -118,6 +149,15 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
                 ),
           actions: [
             if (room == null) ...[
+              if (_api?.deviceChat == true)
+                IconButton(
+                  tooltip: '设备互传',
+                  onPressed: _openDeviceChat,
+                  icon: Badge(
+                    isLabelVisible: _deviceUnread,
+                    child: const Icon(Icons.swap_horiz_rounded),
+                  ),
+                ),
               IconButton(
                 tooltip: '切换电脑',
                 onPressed: _manageHosts,
@@ -129,7 +169,7 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
                 icon: const Icon(Icons.settings_outlined, size: 22),
               ),
             ] else ...[
-              if (_api?.supportsTopicApps == true)
+              if (!linked && _api?.supportsTopicApps == true)
                 IconButton(
                   tooltip: '聊天应用',
                   icon: Badge(
@@ -143,7 +183,7 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
                       ? null
                       : () => _chooseApp(room),
                 ),
-              if (current?['kind'] == 'direct')
+              if (!linked && current?['kind'] == 'direct')
                 IconButton(
                   tooltip: '桌宠视频通话',
                   onPressed: _online
@@ -182,7 +222,7 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
     final person = _people[id];
     if (person == null) return;
     final name = person['name'] as String;
-    final status = _presenceLabel(person['presence'] as String?);
+    final status = _contactStatus(person);
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
@@ -216,7 +256,7 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
               Text(
                 [
                   if (person['work'] case final String work) work,
-                  _online ? (status == '伙伴' ? '待命' : status) : '电脑离线',
+                  status,
                 ].join(' · '),
                 textAlign: TextAlign.center,
                 style: TextStyle(
@@ -371,7 +411,7 @@ extension _WorkspaceShell on _CompanionWorkspaceState {
                 _WorkspaceAction.notifications,
                 Icons.notifications_none_rounded,
                 '系统通知设置',
-                description: _pushEnabled ? '当前电脑已开启消息推送' : '在电脑的手机连接设置中开启消息推送',
+                description: _pushEnabled ? '当前电脑已开启消息推送' : '在电脑的设备连接设置中开启消息推送',
               ),
               item(
                 _WorkspaceAction.clearCache,

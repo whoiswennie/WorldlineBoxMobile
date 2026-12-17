@@ -2,6 +2,8 @@ part of 'chat.dart';
 
 enum _DirectoryTab { chats, unread, people }
 
+typedef _ContactSection = ({String name, bool remote});
+
 extension _ConversationDirectory on _CompanionWorkspaceState {
   _DirectoryTab get _directoryTab => _contacts
       ? _DirectoryTab.people
@@ -17,12 +19,70 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
     });
   }
 
+  _ContactSection _sectionOf(Json person) {
+    final remote = _isLinked(person['id'] as String);
+    final name = remote
+        ? object(person['linked'])['device'] as String? ?? '其他设备'
+        : person['contactGroup'] as String? ?? '好友';
+    return (name: name, remote: remote);
+  }
+
+  Widget _contactHeader(_ContactSection section, int count, bool searching) {
+    final colors = Theme.of(context).colorScheme;
+    final folded = !searching && _foldedContacts.contains(section);
+    return SliverToBoxAdapter(
+      child: InkWell(
+        onTap: searching
+            ? null
+            : () => _update(() {
+                if (!_foldedContacts.add(section)) {
+                  _foldedContacts.remove(section);
+                }
+              }),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
+          child: Row(
+            children: [
+              Icon(
+                section.remote
+                    ? Icons.computer_rounded
+                    : Icons.people_outline_rounded,
+                size: 19,
+                color: colors.primary,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  section.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text('$count', style: TextStyle(color: colors.onSurfaceVariant)),
+              const SizedBox(width: 8),
+              if (!searching)
+                Icon(
+                  folded
+                      ? Icons.expand_more_rounded
+                      : Icons.expand_less_rounded,
+                  size: 20,
+                  color: colors.onSurfaceVariant,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _directoryView(List<Json> rooms) {
     final query = _search.text.trim().toLowerCase();
     final colors = Theme.of(context).colorScheme;
     final people = {
       for (final person in objects(_directory['companions']))
-        if (person['enabled'] != false) person['id'] as String: person,
+        if (person['enabled'] != false ||
+            object(person['linked'])['available'] == true)
+          person['id'] as String: person,
     };
     final count = rooms.fold(
       0,
@@ -35,6 +95,7 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
           name is String && name.toLowerCase().contains(query);
       if (matches(item['title']) ||
           matches(item['name']) ||
+          (_contacts && matches(_sectionOf(item).name)) ||
           matches(item['summary']) ||
           matches(item['work'])) {
         return true;
@@ -43,6 +104,18 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
         (id) => matches(people[id]?['name']),
       );
     }).toList();
+    final showDevice =
+        _contacts &&
+        _api?.deviceChat == true &&
+        (query.isEmpty ||
+            _profile.displayName.toLowerCase().contains(query) ||
+            '消息与文件 设备互传'.contains(query));
+    final sections = <_ContactSection, List<Json>>{};
+    if (_contacts) {
+      for (final person in items) {
+        sections.putIfAbsent(_sectionOf(person), () => []).add(person);
+      }
+    }
     Widget segment(_DirectoryTab tab, String label) {
       final selected = _directoryTab == tab;
       return Expanded(
@@ -161,11 +234,48 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
                   ),
                 ),
               ),
-              if (items.isEmpty)
+              if (showDevice)
+                SliverToBoxAdapter(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 18),
+                    leading: Badge(
+                      isLabelVisible: _deviceUnread,
+                      child: CircleAvatar(
+                        backgroundColor: colors.primaryContainer,
+                        foregroundColor: colors.onPrimaryContainer,
+                        child: const Icon(Icons.swap_horiz_rounded),
+                      ),
+                    ),
+                    title: const Text('消息与文件'),
+                    subtitle: Text(
+                      _profile.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                    onTap: _openDeviceChat,
+                  ),
+                ),
+              if (items.isEmpty && !showDevice)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _emptyDirectory(query),
                 )
+              else if (_contacts)
+                for (final section in sections.entries) ...[
+                  _contactHeader(
+                    section.key,
+                    section.value.length,
+                    query.isNotEmpty,
+                  ),
+                  if (query.isNotEmpty ||
+                      !_foldedContacts.contains(section.key))
+                    SliverList.builder(
+                      itemCount: section.value.length,
+                      itemBuilder: (_, index) =>
+                          _directoryRow(section.value[index], people),
+                    ),
+                ]
               else
                 SliverList.builder(
                   itemCount: items.length,
@@ -181,7 +291,8 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
 
   Widget _directoryRow(Json item, Map<String, Json> people) {
     final colors = Theme.of(context).colorScheme;
-    final name = (item['title'] ?? item['name']) as String? ?? '伙伴';
+    final label = _contacts ? object(item['linked'])['label'] : null;
+    final name = (label ?? item['title'] ?? item['name']) as String? ?? '伙伴';
     final id = item['id'] as String;
     final avatar = _contacts ? id : _roomAvatar(item);
     final activity = object(item['activity']);
@@ -194,16 +305,17 @@ extension _ConversationDirectory on _CompanionWorkspaceState {
         !_contacts && _outbox.values.any((e) => e['conversationId'] == id);
     final fileCount = _attachments[id]?.length ?? 0;
     final person = people[avatar];
-    final presence = person?['presence'] as String?;
     final group = !_contacts && item['kind'] == 'group';
-    final status = _presenceLabel(presence);
-    final hint = _online ? (status == '伙伴' ? '待命' : status) : '电脑离线';
+    final hint = _contactStatus(person);
     final waiting = !_contacts && _online ? item['waiting'] : null;
     final pending =
         !_contacts &&
         (waiting != null || queued || draft.isNotEmpty || fileCount > 0);
     final preview = _contacts
-        ? (person?['summary'] as String?) ?? hint
+        ? [
+            if (person?['linked'] != null || person?['summary'] == null) hint,
+            if (person?['summary'] case final String summary) summary,
+          ].join(' · ')
         : waiting == 'approval'
         ? '等待确认 · 点开查看操作请求'
         : waiting == 'question'

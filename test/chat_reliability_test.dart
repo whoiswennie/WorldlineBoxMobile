@@ -33,6 +33,19 @@ class _Api extends Fake implements MobileApi {
   @override
   bool get supportsInbox => true;
   @override
+  bool deviceChat = false;
+  final deviceLog = <Json>[
+    {'seq': 1, 'side': 'me', 'content': '电脑发来消息', 'files': <Json>[]},
+  ];
+  @override
+  Future<Json> deviceMessages({int? before}) async =>
+      {'messages': deviceLog, 'more': false};
+  @override
+  Future<Json> sendDeviceMessage(String content, List<Json> files) async {
+    deviceLog.add({'seq': 2, 'side': 'remote', 'content': content, 'files': files});
+    return {'ok': true};
+  }
+  @override
   bool get supportsTopicApps => true;
   @override
   ComputerRoute get route => (local: true, host: 'localhost', port: 1);
@@ -161,6 +174,21 @@ Future<void> _back(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('device transfers can start from either end without invoking an agent', (tester) async {
+    await _storage(tester, () async {
+      final api = _Api()..deviceChat = true;
+      await _launch(tester, api);
+      await tester.tap(find.byTooltip('设备互传'));
+      await tester.pumpAndSettle();
+      expect(find.text('电脑发来消息'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '手机回复');
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(api.deviceLog.last['content'], '手机回复');
+      expect(api.sends, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
   testWidgets(
     'temporary startup retries the same message, permanent rejections wait for user action',
     (tester) async {

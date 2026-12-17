@@ -36,6 +36,8 @@ Json message(int i, String content, {List<Json>? cards}) => {
 class _ChatApi extends Fake implements MobileApi {
   final messages = <Json>[];
   final members = <Json>[];
+  final otherContacts = <Json>[];
+  bool direct = false;
   final sentRequests = <Json>[];
   final appRequests = <String>[];
   final traceRequests = <Json>[];
@@ -103,6 +105,10 @@ class _ChatApi extends Fake implements MobileApi {
   @override
   bool get supportsInbox => true;
   @override
+  bool deviceChat = false;
+  @override
+  Future<Json> deviceMessages({int? before}) async => {'messages': <Json>[]};
+  @override
   bool get supportsTopicApps => true;
   @override
   ComputerRoute get route => (local: true, host: 'localhost', port: 1);
@@ -159,11 +165,11 @@ class _ChatApi extends Fake implements MobileApi {
           {
             'id': 'room',
             'title': '测试会话',
-            'kind': 'group',
+            'kind': direct ? 'direct' : 'group',
             'memberIds': members.map((m) => m['id']).toList(),
           },
         ],
-        'companions': members,
+        'companions': [...members, ...otherContacts],
         if (room != null) ...{
           'packsVersion': 'index',
           'stickerPacks': [
@@ -474,6 +480,150 @@ void main() {
       );
     });
   });
+
+  testWidgets(
+    'linked names are grouped by computer, searchable and open a regular chat',
+    (tester) async {
+      final api = _ChatApi()
+        ..direct = true
+        ..members.add({
+          'id': 'linked-a',
+          'name': '橘幼鲸 · 工作站',
+          'linked': {
+            'device': '工作站',
+            'label': '橘幼鲸',
+            'online': true,
+            'available': true,
+          },
+          'summary': '画师',
+        })
+        ..otherContacts.add({
+          'id': 'local',
+          'name': '橘幼鲸',
+          'contactGroup': '好友',
+        })
+        ..runtime = {
+          'topic': {'id': 'current'},
+          'running': [
+            {'companionId': 'linked-a', 'topicId': 'current'},
+          ],
+        };
+      await _withRoom(tester, api, () async {
+        expect(find.byTooltip('桌宠视频通话'), findsNothing);
+        expect(find.byTooltip('聊天应用'), findsNothing);
+        expect(find.byTooltip('压缩话题上下文'), findsNothing);
+        expect(find.byTooltip('排队发送，等当前回复结束'), findsNothing);
+        expect(find.byTooltip('添加附件'), findsOneWidget);
+        await tester.tap(find.byTooltip('返回伙伴'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('联系人'));
+        await tester.pumpAndSettle();
+        expect(find.text('橘幼鲸'), findsNWidgets(2));
+        expect(find.text('好友'), findsOneWidget);
+        expect(find.text('在线 · 画师'), findsOneWidget);
+        await tester.tap(find.text('工作站'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('entry-linked-a')), findsNothing);
+        await tester.enterText(find.byType(TextField), '工作站');
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('entry-local')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('entry-linked-a')));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '你好');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pumpAndSettle();
+        expect(api.sentRequests.single['delivery'], 'queue');
+        expect(api.sentRequests.single['conversationId'], 'room');
+      });
+    },
+  );
+
+  testWidgets(
+    'a temporarily offline linked computer leaves the message in the draft',
+    (tester) async {
+      final api = _ChatApi()
+        ..direct = true
+        ..members.add({
+          'id': 'linked-a',
+          'name': '伙伴 · 工作站',
+          'linked': {
+            'device': '工作站',
+            'label': '伙伴',
+            'online': false,
+            'available': true,
+          },
+        });
+      await _withRoom(tester, api, () async {
+        expect(find.text('对方电脑离线'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), '稍后发送');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pumpAndSettle();
+        expect(api.sentRequests, isEmpty);
+        expect(find.textContaining('草稿已保留'), findsOneWidget);
+        expect(find.text('稍后发送'), findsOneWidget);
+      });
+    },
+  );
+
+  testWidgets(
+    'an older PC without linked metadata still supports regular local calls',
+    (tester) async {
+      final api = _ChatApi()
+        ..direct = true
+        ..members.add({'id': 'alice', 'name': 'Alice'})
+        ..runtime = {
+          'topic': {'id': 'current'},
+          'running': [
+            {'companionId': 'alice', 'topicId': 'current'},
+          ],
+          'queued': [
+            {
+              'messageId': 'next',
+              'content': '稍后回复',
+              'waitingFor': 'other-chat',
+              'canGuide': false,
+            },
+          ],
+        };
+      await _withRoom(tester, api, () async {
+        expect(find.byTooltip('桌宠视频通话'), findsOneWidget);
+        expect(find.byTooltip('聊天应用'), findsOneWidget);
+        await tester.tap(find.text('伙伴正在处理其他会话 · 稍后回复'));
+        await tester.pumpAndSettle();
+        expect(find.text('引导当前回复'), findsNothing);
+        expect(find.text('从队列移除'), findsOneWidget);
+      });
+    },
+  );
+
+  testWidgets(
+    'device transfer appears in contacts only on a compatible computer',
+    (tester) async {
+      final api = _ChatApi()..deviceChat = true;
+      await _withRoom(tester, api, () async {
+        await tester.tap(find.byTooltip('返回伙伴'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('联系人'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('消息与文件'));
+        await tester.pumpAndSettle();
+        expect(find.text('直接互传消息和文件，不调用伙伴'), findsOneWidget);
+        expect(find.byTooltip('添加文件'), findsOneWidget);
+        expect(api.sentRequests, isEmpty);
+        api.deviceChat = false;
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('消息'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('联系人'));
+        await tester.pumpAndSettle();
+        expect(find.text('消息与文件'), findsNothing);
+        expect(find.byTooltip('设备互传'), findsNothing);
+      });
+    },
+  );
 
   testWidgets(
     'directory searches group members and shows the draft after leaving a room',

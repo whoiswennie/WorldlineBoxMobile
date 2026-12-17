@@ -166,15 +166,10 @@ extension _WorkspaceView on _CompanionWorkspaceState {
                             for (final item in queued)
                               ActionChip(
                                 avatar: const Icon(Icons.schedule, size: 17),
-                                label: _clipLabel(
-                                  (item['content'] as String?)
-                                              ?.trim()
-                                              .isNotEmpty ==
-                                          true
-                                      ? '排队中 · ${item['content']}'
-                                      : '排队中 · 附件消息',
-                                ),
-                                onPressed: _online
+                                label: _clipLabel(_queuedLabel(item)),
+                                onPressed:
+                                    _online &&
+                                        (item['state'] ?? 'queued') == 'queued'
                                     ? () => _queuedActions(room, item)
                                     : null,
                               ),
@@ -206,7 +201,11 @@ extension _WorkspaceView on _CompanionWorkspaceState {
                           api: _api,
                           runtime: _runtime,
                           members: objects(_directory['companions'])
-                              .where((item) => members.contains(item['id']))
+                              .where(
+                                (item) =>
+                                    members.contains(item['id']) &&
+                                    !_isLinked(item['id'] as String),
+                              )
                               .toList(),
                           onNotice: _show,
                           onRouting: (busy) =>
@@ -535,6 +534,20 @@ extension _WorkspaceView on _CompanionWorkspaceState {
     );
   }
 
+  String _queuedLabel(Json item) {
+    final status = switch (item['state']) {
+      'guiding' => '正在发往原话题',
+      'attention' => '投递待确认，消息已保留',
+      _ => switch (item['waitingFor']) {
+        'other-chat' => '伙伴正在处理其他会话',
+        'other-topic' => '等待上一话题结束',
+        _ => '排队中',
+      },
+    };
+    final text = (item['content'] as String?)?.trim() ?? '';
+    return '$status · ${text.isEmpty ? '附件消息' : text}';
+  }
+
   Future<void> _queuedActions(String room, Json item) async {
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -543,11 +556,16 @@ extension _WorkspaceView on _CompanionWorkspaceState {
         child: ListView(
           shrinkWrap: true,
           children: [
-            ListTile(
-              leading: const Icon(Icons.bolt),
-              title: const Text('引导当前回复'),
-              onTap: () => Navigator.pop(context, 'message.guide'),
-            ),
+            if (item['canGuide'] != false &&
+                _steering &&
+                (item['topic'] == null ||
+                    object(item['topic'])['id'] ==
+                        object(_runtime['topic'])['id']))
+              ListTile(
+                leading: const Icon(Icons.bolt),
+                title: const Text('引导当前回复'),
+                onTap: () => Navigator.pop(context, 'message.guide'),
+              ),
             ListTile(
               leading: const Icon(Icons.remove_circle_outline),
               title: const Text('从队列移除'),

@@ -84,7 +84,7 @@ class ComputerInvitation {
 String connectionError(Object error) {
   if (error is MobileException) return error.message;
   if (error is SocketException || error is TimeoutException) {
-    return '暂时连不上电脑，请确认电脑端正在运行并已允许手机连接。';
+    return '暂时连不上电脑，请确认电脑端正在运行并已允许设备连接。';
   }
   return '操作失败，请检查电脑端状态后重试。';
 }
@@ -457,7 +457,7 @@ class _PairingPageState extends State<PairingPage> {
                           const SizedBox(height: 8),
                           Text(
                             saved == null
-                                ? '在电脑端打开「设置 → 手机连接」。选中附近的电脑或扫码配对，以后会自动重连。'
+                                ? '在电脑端打开「设置 → 设备连接」。选中附近的电脑或扫码配对，以后会自动重连。'
                                 : '扫描「${saved.displayName}」的新二维码，保留已有配对。',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colors.onSurfaceVariant,
@@ -541,7 +541,7 @@ class _PairingPageState extends State<PairingPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '在电脑上点「显示配对二维码」，5 分钟内有效。',
+                            '在电脑上点「显示手机配对二维码」，5 分钟内有效。',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colors.onSurfaceVariant,
                               height: 1.5,

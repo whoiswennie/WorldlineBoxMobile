@@ -79,7 +79,12 @@ extension _ChatFlow on _CompanionWorkspaceState {
   bool get _steering {
     final topic = object(_runtime['topic'])['id'];
     return topic != null &&
-        objects(_runtime['running']).any((turn) => turn['topicId'] == topic);
+        !_isLinked(_directId) &&
+        objects(_runtime['running']).any(
+          (turn) =>
+              turn['topicId'] == topic &&
+              !_isLinked(turn['companionId'] as String? ?? ''),
+        );
   }
 
   Widget _eventRow(Json row) {

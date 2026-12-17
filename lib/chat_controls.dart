@@ -471,43 +471,44 @@ class _TopicBarState extends State<_TopicBar> {
                       ),
                   ],
                 ),
-              Tooltip(
-                message: percent == null
-                    ? '压缩话题上下文'
-                    : '压缩话题上下文，当前已使用 $percent%',
-                child: TextButton(
-                  style: style,
-                  onPressed: canCompact
-                      ? () => _run(
-                          'topic.compact',
-                          (api) => _compact(api, topicId, memberId),
-                        )
-                      : null,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (compacting)
-                        const SizedBox.square(
-                          dimension: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else
-                        const Icon(Icons.auto_awesome_outlined, size: 16),
-                      if (!iconOnly) ...[
-                        const SizedBox(width: 4),
-                        Text(compactLabel),
+              if (widget.members.isNotEmpty)
+                Tooltip(
+                  message: percent == null
+                      ? '压缩话题上下文'
+                      : '压缩话题上下文，当前已使用 $percent%',
+                  child: TextButton(
+                    style: style,
+                    onPressed: canCompact
+                        ? () => _run(
+                            'topic.compact',
+                            (api) => _compact(api, topicId, memberId),
+                          )
+                        : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (compacting)
+                          const SizedBox.square(
+                            dimension: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          const Icon(Icons.auto_awesome_outlined, size: 16),
+                        if (!iconOnly) ...[
+                          const SizedBox(width: 4),
+                          Text(compactLabel),
+                        ],
+                        if (showPercent) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            '$percent%',
+                            style: TextStyle(fontSize: 12, color: foreground),
+                          ),
+                        ],
                       ],
-                      if (showPercent) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          '$percent%',
-                          style: TextStyle(fontSize: 12, color: foreground),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ),
-              ),
             ],
           );
         },

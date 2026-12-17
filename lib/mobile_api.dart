@@ -66,6 +66,7 @@ class MobileApi {
   int maxUploadBytes = 0;
   int uploadChunkBytes = 256 * 1024;
   bool supportsInbox = false;
+  bool deviceChat = false;
   bool supportsTopicApps = false;
   bool attachmentThumbnails = false;
   bool downloadsOriginal = false;
@@ -191,7 +192,7 @@ class MobileApi {
         .map((address) => '${address.host}:${address.port}')
         .join('、');
     return MobileException(
-      '无法从手机连接 $targets。请核对电脑「手机连接」里的局域网配对地址，并确认 Windows 防火墙允许同一子网的手机连接。',
+      '无法从手机连接 $targets。请核对电脑「设备连接」里的局域网配对地址，并确认 Windows 防火墙允许同一子网的手机连接。',
     );
   }
 
@@ -262,6 +263,7 @@ class MobileApi {
           ._json('GET', 'health')
           .timeout(const Duration(seconds: 12));
       if (health['protocol'] != 1) throw const MobileException('电脑端移动协议版本不兼容。');
+      api.deviceChat = health['deviceChat'] == true;
       final files = object(health['lanTransfers']);
       if (route.local &&
           validPort(files['port']) &&
@@ -549,6 +551,17 @@ class MobileApi {
       },
     );
     return _readJson(response);
+  }
+
+  Future<Json> deviceMessages({int? before}) => _json('GET', 'device-chat',
+      query: before == null ? null : {'before': '$before'});
+
+  Future<Json> sendDeviceMessage(String content, List<Json> files) =>
+      _json('POST', 'device-chat', data: {'content': content, 'files': files});
+
+  Future<Uint8List> deviceFile(String id) async {
+    final data = await _json('GET', 'device-chat', query: {'file': id});
+    return base64Decode(data['data'] as String);
   }
 
   Future<Json> request(String type, [Json fields = const {}]) async {

@@ -15,7 +15,7 @@ String _findInvitation(BarcodeCapture? capture, HostProfile? saved) {
       continue;
     }
   }
-  throw mismatch ?? const MobileException('未找到配对二维码，请使用电脑「设置 → 手机连接」里的二维码。');
+  throw mismatch ?? const MobileException('未找到配对二维码，请使用电脑「设置 → 设备连接」里的二维码。');
 }
 
 Future<String?> _selectQrImage(HostProfile? saved) async {
@@ -123,7 +123,7 @@ class _PairingScannerState extends State<_PairingScanner> {
                   const Text('对准电脑上的配对二维码', textAlign: TextAlign.center),
                   const SizedBox(height: 6),
                   Text(
-                    '设置 → 手机连接 → 显示配对二维码',
+                    '设置 → 设备连接 → 显示手机配对二维码',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: colors.onSurfaceVariant),
                   ),

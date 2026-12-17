@@ -1,5 +1,17 @@
 # WorldlineBox Mobile 更新记录
 
+## 0.1.11 · Android
+
+下载 `WorldlineBoxMobile.apk` 即可安装或覆盖升级，适用于 Android 7.0 及以上。内部版本号为 18，沿用上一版签名。同页提供 SHA-256 校验文件。
+
+- 搭配 Windows 0.1.18，在首页点双向箭头可与当前电脑直接互传消息和文件，无需调用伙伴。
+- 联系人按电脑端分组和远端设备展示。远端伙伴支持查看头像、简介、连接状态和聊天记录，离线时保留草稿。
+- 待发送消息显示等待原因，只有能引导当前任务时才提供引导操作。
+- 配对指引已更新，在电脑端打开「设置 → 设备连接」即可显示手机配对二维码。
+- 移除试用版的同步画面和画中画，保留设备配对、伙伴消息提醒、桌宠通话和文件传输。
+
+[下载配套 Windows 版](https://github.com/whoiswennie/WorldlineBox/releases/tag/0.1.18) · [查看代码差异](https://github.com/whoiswennie/WorldlineBoxMobile/compare/0.1.10...0.1.11)
+
 ## 0.1.10 · Android
 
 下载 `WorldlineBoxMobile.apk` 即可安装或覆盖升级，适用于 Android 7.0 及以上。内部版本号为 17，沿用上一版签名。同页提供 SHA-256 校验文件。

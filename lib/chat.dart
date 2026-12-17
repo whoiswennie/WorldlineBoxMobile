@@ -35,6 +35,7 @@ part 'chat_view.dart';
 part 'chat_timeline.dart';
 part 'chat_flow.dart';
 part 'workspace_shell.dart';
+part 'device_chat.dart';
 part 'conversation_directory.dart';
 part 'attachment_preview.dart';
 part 'chat_media_cards.dart';
@@ -99,9 +100,12 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
   final _portraits = <String, Uint8List>{};
   final _portraitRequests = <String>{};
   final _people = <String, Json>{};
+  final _foldedContacts = <_ContactSection>{};
   final _packIndex = ValueNotifier<List<Json>>([]);
   final _lastPack = <String, String>{};
   MobileApi? _api;
+  bool _deviceUnread = false;
+  bool _deviceVisible = false;
   late HostProfile _profile = widget.profile;
   int _connectionVersion = 0;
   final _inbox = MessageInbox();
@@ -178,6 +182,32 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
 
   bool get _online => _api != null;
   Json get _runtime => object(_snapshot['chatRuntime']);
+
+  String get _directId => _roomAvatar(
+    objects(
+      _directory['conversations'],
+    ).where((room) => room['id'] == _room).firstOrNull,
+  );
+
+  // Older desktops used the same opaque linked IDs without sending device state.
+  bool _isLinked(String id) =>
+      id.startsWith('linked-') || _people[id]?['linked'] is Map;
+
+  String? _blockedDevice(Json? person) {
+    final link = object(person?['linked']);
+    if (link['available'] == false) return '伙伴已不可用';
+    if (link['paused'] == true) return '设备已暂停连接';
+    if (link['online'] == false) return '对方电脑离线';
+    return null;
+  }
+
+  String _contactStatus(Json? person) {
+    if (!_online) return '电脑离线';
+    if (person?['linked'] is Map) return _blockedDevice(person) ?? '在线';
+    final status = _presenceLabel(person?['presence'] as String?);
+    return status == '伙伴' ? '待命' : status;
+  }
+
   List<Json> get _messages {
     final hidden = (_runtime['hiddenMessageIds'] as List?)?.toSet() ?? {};
     final byId = <String, Json>{
@@ -595,6 +625,10 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
               return;
             }
             if (event['type'] == 'ready') return;
+            if (event['type'] == 'device-message') {
+              if (!_deviceVisible) setState(() => _deviceUnread = true);
+              return;
+            }
             if (event['type'] == 'text') {
               final follow = _nearBottom;
               setState(
@@ -981,6 +1015,10 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
       _show('连接电脑后才能新建会话。');
       return;
     }
+    if (_blockedDevice(person) case final String reason) {
+      _show('$reason，暂时无法新建会话。');
+      return;
+    }
     try {
       final response = await api.request('conversation.open', {
         'companionId': person['id'],
@@ -1018,11 +1056,17 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
     final text = _composer.text.trim();
     final ids = (_attachments[room] ?? []).map((file) => file['id']).toList();
     if (text.isEmpty && ids.isEmpty) return;
+    final directId = _directId;
+    final blocked = _blockedDevice(_people[directId]);
+    if (_online && blocked != null) {
+      _show('$blocked，请连接后发送。草稿已保留。');
+      return;
+    }
     final fields = <String, dynamic>{
       'conversationId': room,
       'content': text,
       'attachmentIds': ids,
-      'delivery': delivery,
+      'delivery': _isLinked(directId) ? 'queue' : delivery,
       if (object(_runtime['topic'])['id'] case final String topic)
         'topicId': topic,
     };
