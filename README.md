@@ -2,7 +2,7 @@
 
 WorldlineBox Mobile 是[世界线盒子桌面版](https://github.com/whoiswennie/WorldlineBox)的 Android 伙伴客户端。授权后，手机通过 SSH 连接运行中的电脑，使用现有伙伴、话题、任务与附件。DSH 和伙伴数据保留在电脑上。下方下载链接为已发布版本。设备互传和跨设备联系人分组需要配套的新版电脑端。
 
-[下载 Android 0.1.11 APK](https://github.com/whoiswennie/WorldlineBoxMobile/releases/tag/0.1.11) · [下载 Windows 0.1.18 安装包](https://github.com/whoiswennie/WorldlineBox/releases/tag/0.1.18) · [桌面端安装与使用教程](https://github.com/whoiswennie/WorldlineBox#首次使用和扫码连接)
+[下载 Android 0.1.12 APK](https://github.com/whoiswennie/WorldlineBoxMobile/releases/tag/0.1.12) · [下载 Windows 0.1.19 安装包](https://github.com/whoiswennie/WorldlineBox/releases/tag/0.1.19) · [桌面端安装与使用教程](https://github.com/whoiswennie/WorldlineBox#首次使用和扫码连接)
 
 - 聊天支持流式回复、执行阶段、复制和朗读。手机支持录音转文字，识别结果进入输入框供编辑。
 - 竖屏桌宠通话支持导入背景和 DeepSeek 流式语音。安装包内置大肥鱼（DeepSeek-chan）和月见八千代的 Live2D。与桌面版配对后，进入对应伙伴的桌宠会面即可加载自己的模型，播放中的语音可以驱动口型。
@@ -68,7 +68,11 @@ GitHub Release 的 APK 使用发布签名。曾安装过调试版时，Android �
 
 点会话首页右上角的「切换电脑」可添加、切换电脑或清理失效连接。每台电脑分别保存配对、聊天草稿、未发送消息和未读状态。进入伙伴聊天后，点右上角的四格图标，可以连续开关盒子、浏览器、资产库、音乐和视频。应用开关在该聊天的所有话题间共享，手机和电脑都可修改。
 
-在原话题执行期间发送消息，默认引导当前任务。点时钟发送按钮可以改为排队。点回复下的执行过程可以查看主要操作、搜索记录或筛选异常。聊天中的「等待确认」可处理电脑操作和部分盒子授权。涉及本地命令、敏感配置或永久授权时，请在电脑端核对。
+在原话题执行期间发送消息，默认引导当前任务。点时钟发送按钮可以改为排队。点回复下的执行过程可以查看主要操作、搜索记录或筛选异常。
+
+伙伴通过 DSH 在聊天里追问时，若只有一个问题且输入框空闲，底部会自动展开回复框。填写答案后点「回复并继续」，答案会交回原任务。正在写消息或有多个问题时，可以点消息里的「回复」，也可以左右滑动底部的待处理提示并点选问题。收起后可继续写普通消息，未提交的答案在本次使用期间按问题分别保留。
+
+点审批消息或「等待确认」可核对操作并允许或拒绝。需要在 DSH 原生窗口填写的表单、计划审核以及涉及本地命令、敏感配置或永久授权的请求会提示「电脑处理」。
 
 从源码启动电脑端时，使用相邻 `WorldlineBox` 项目中的 `02-Start-Development.bat`。也可以用该项目的 Windows 安装器 `out/make/inno/WorldlineBoxSetup.exe` 更新桌面端。
 

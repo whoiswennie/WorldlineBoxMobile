@@ -234,20 +234,18 @@ extension _ChatTimeline on _CompanionWorkspaceState {
     final execution = object(message['execution']);
     final progress = _liveProgress[id] ?? object(message['progress']);
     final activity = object(progress['activity']);
-    final question = object(execution['question']);
-    final needsReply = objects(_liveChat.value['pendingActions']).any(
-      (p) =>
-          p['messageId'] == id &&
-          (p['kind'] == 'question' || p['nativeIntent'] == 'reply'),
-    );
+    final pending = _requests(
+      _liveChat.value,
+    ).where((p) => p['messageId'] == id);
+    final question = pending.where((p) => p['kind'] == 'question').firstOrNull;
+    final needsReply =
+        question != null || pending.any((p) => p['nativeIntent'] == 'reply');
     final waiting =
-        needsReply ||
-        _approvalItems(_liveChat.value).any((p) => p['messageId'] == id) ||
-        progress['phase'] == 'waiting-approval';
+        pending.isNotEmpty || progress['phase'] == 'waiting-approval';
     final asked = objects(message['flow']).any(
       (entry) =>
           object(entry['item'])['kind'] == 'question' &&
-          object(entry['item'])['id'] == question['id'],
+          object(entry['item'])['id'] == question?['id'],
     );
     final steps = objects(execution['steps']);
     final attachments = objects(message['attachments']);
@@ -487,7 +485,7 @@ extension _ChatTimeline on _CompanionWorkspaceState {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           spacing: 4,
                           children: [
-                            if (active && !waiting && question.isEmpty)
+                            if (active && !waiting)
                               const SizedBox(
                                 width: 12,
                                 height: 12,
@@ -501,8 +499,6 @@ extension _ChatTimeline on _CompanionWorkspaceState {
                                         ? '等待回复'
                                         : waiting
                                         ? '等待确认'
-                                        : question.isNotEmpty
-                                        ? '等待回答'
                                         : progress['label'] ??
                                               _progressLabel(
                                                 progress['phase'] as String?,
@@ -549,10 +545,10 @@ extension _ChatTimeline on _CompanionWorkspaceState {
                               ),
                           ],
                         ),
-                      if (active && question.isNotEmpty && !asked)
+                      if (active && question != null && !asked)
                         OutlinedButton.icon(
                           onPressed: _online
-                              ? () => _answer(message, question)
+                              ? () => _openQuestion(question)
                               : null,
                           icon: const Icon(Icons.help_outline, size: 16),
                           label: const Text('回答伙伴的问题'),

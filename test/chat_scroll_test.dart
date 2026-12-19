@@ -42,6 +42,9 @@ class _ChatApi extends Fake implements MobileApi {
   final appRequests = <String>[];
   final traceRequests = <Json>[];
   final answers = <Json>[];
+  bool failAnswer = false, legacy = false;
+  Json? approval;
+  Completer<void>? answerAck;
   final approvals = <Json>[], pending = <Json>[];
   static const image =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -121,7 +124,13 @@ class _ChatApi extends Fake implements MobileApi {
   Future<Json> request(String type, [Json fields = const {}]) async {
     if (type == 'execution.answer') {
       answers.add(fields);
-      pending.clear();
+      await answerAck?.future;
+      if (failAnswer) throw Exception('稍后重试');
+      pending.removeWhere(
+        (p) =>
+            p['messageId'] == fields['messageId'] &&
+            p['id'] == fields['questionId'],
+      );
       return {};
     }
     if (type == 'execution.trace') {
@@ -139,7 +148,12 @@ class _ChatApi extends Fake implements MobileApi {
     }
     if (type == 'execution.approval') {
       approvals.add(fields);
-      pending.clear();
+      if (approval?['id'] == fields['approvalId']) approval = null;
+      pending.removeWhere(
+        (p) =>
+            p['messageId'] == fields['messageId'] &&
+            p['id'] == fields['approvalId'],
+      );
       return {};
     }
     if (type == 'app.connect' || type == 'app.detach') {
@@ -180,7 +194,8 @@ class _ChatApi extends Fake implements MobileApi {
         'inbox': {'cursor': 0},
         'hasMore': true,
         'chatRuntime': ?runtime,
-        'pendingActions': pending.toList(),
+        if (!legacy) 'pendingActions': pending.toList(),
+        'approval': ?approval,
         if (room != null) 'messages': messages,
       },
     };
@@ -351,19 +366,13 @@ void main() {
         'messageId': 'older',
       });
       await _withRoom(tester, api, () async {
-        await tester.tap(find.textContaining('等待回复 ·'));
-        await tester.pumpAndSettle();
         expect(find.text('用什么颜色？'), findsOneWidget);
-        await tester.enterText(
-          find.descendant(
-            of: find.byType(AnswerDialog),
-            matching: find.byType(TextField),
-          ),
-          '蓝色',
-        );
+        await tester.enterText(find.byType(TextFormField), ' 蓝色 ');
         await tester.pumpAndSettle();
-        await tester.tap(find.text('回答'));
+        await tester.tap(find.text('回复并继续'));
         await tester.pumpAndSettle();
+        expect(api.sentRequests, isEmpty);
+        expect(find.text('回复并继续'), findsNothing);
         expect(api.answers.single, {
           'messageId': 'older',
           'questionId': 'question',
@@ -373,6 +382,238 @@ void main() {
       });
     },
   );
+  Future<void> refresh(WidgetTester tester, _ChatApi api, {Json? event}) async {
+    api.updates.add(event ?? {'type': 'changed'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+  }
+
+  const question = {
+    'id': 'ask',
+    'kind': 'question',
+    'messageId': 'message-0',
+    'text': '月亮还是深海？',
+  };
+
+  testWidgets(
+    'a focused empty composer transfers input to the incoming question',
+    (tester) async {
+      final api = _ChatApi();
+      await _withRoom(tester, api, () async {
+        await tester.showKeyboard(find.byType(TextField));
+        api.pending.add(question);
+        await refresh(tester, api);
+        expect(find.byType(TextFormField), findsOneWidget);
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+          isTrue,
+        );
+        tester.testTextInput.enterText('深海');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('回复并继续'));
+        await tester.pumpAndSettle();
+        expect(api.answers.single['text'], '深海');
+        expect(api.sentRequests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets(
+    'a live question can be answered from the timeline without overwriting a chat draft',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 760);
+      addTearDown(tester.view.reset);
+      final api = _ChatApi();
+      await _withRoom(tester, api, () async {
+        await tester.enterText(find.byType(TextField), '普通消息草稿');
+        api.pending.add(question);
+        api.messages.add({
+          ...message(0, ''),
+          'senderId': 'bot',
+          'senderName': '大肥鱼',
+          'status': 'running',
+          'flow': [
+            {'key': 'row', 'rank': 1, 'item': question},
+          ],
+          'execution': {'question': question},
+        });
+        await refresh(
+          tester,
+          api,
+          event: {
+            'type': 'progress',
+            'messageId': 'message-0',
+            'progress': {'phase': 'waiting-answer'},
+          },
+        );
+        expect(find.text('普通消息草稿'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, '回复'));
+        await tester.pumpAndSettle();
+        expect(find.text('请你补充信息'), findsOneWidget);
+        await tester.enterText(find.byType(TextFormField), '深海');
+        await tester.tap(find.byTooltip('收起问题'));
+        await tester.pumpAndSettle();
+        await refresh(tester, api);
+        expect(find.text('普通消息草稿'), findsOneWidget);
+        await tester.tap(find.textContaining('等待回复 ·'));
+        await tester.pumpAndSettle();
+        expect(find.text('深海'), findsOneWidget);
+        api.pending.clear();
+        api.messages.single['progress'] = {'phase': 'waiting-approval'};
+        await refresh(tester, api);
+        expect(find.text('回复并继续'), findsNothing);
+        expect(find.text('普通消息草稿'), findsOneWidget);
+        expect(api.answers, isEmpty);
+        expect(api.sentRequests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets(
+    'switching questions keeps separate drafts and targets the right running message',
+    (tester) async {
+      final api = _ChatApi();
+      api.pending.addAll([
+        question,
+        {...question, 'messageId': 'message-1', 'text': '去哪里？'},
+        {...question, 'conversationId': 'another-room', 'text': '跨会话'},
+      ]);
+      await _withRoom(tester, api, () async {
+        expect(find.text('回复并继续'), findsNothing);
+        await tester.tap(find.textContaining('等待回复 · 月亮'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField), '深海');
+        await tester.tap(find.textContaining('等待回复 · 去哪里'));
+        await tester.pumpAndSettle();
+        expect(find.text('深海'), findsNothing);
+        await tester.enterText(find.byType(TextFormField), '海边');
+        await tester.pump();
+        await tester.tap(find.text('回复并继续'));
+        await tester.pumpAndSettle();
+        expect(api.answers.single, {
+          'messageId': 'message-1',
+          'questionId': 'ask',
+          'text': '海边',
+        });
+        expect(find.textContaining('跨会话'), findsNothing);
+        await tester.tap(find.textContaining('等待回复 · 月亮'));
+        await tester.pumpAndSettle();
+        expect(find.text('深海'), findsOneWidget);
+        await tester.tap(find.text('回复并继续'));
+        await tester.pumpAndSettle();
+        expect(api.answers.last['messageId'], 'message-0');
+        expect(api.sentRequests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets('failed answers retain text, repeated taps cannot submit twice', (
+    tester,
+  ) async {
+    final api = _ChatApi()..failAnswer = true;
+    api.pending.add(question);
+    await _withRoom(tester, api, () async {
+      await tester.enterText(find.byType(TextFormField), '都行');
+      await tester.pump();
+      await tester.tap(find.text('回复并继续'));
+      await tester.pumpAndSettle();
+      expect(find.text('都行'), findsOneWidget);
+      api.failAnswer = false;
+      api.answerAck = Completer<void>();
+      await tester.tap(find.text('回复并继续'));
+      await tester.tap(find.text('回复并继续'));
+      await tester.pump();
+      expect(find.text('正在回复…'), findsOneWidget);
+      expect(api.answers.length, 2);
+      api.answerAck!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('回复并继续'), findsNothing);
+      expect(api.sentRequests, isEmpty);
+    });
+  });
+
+  testWidgets(
+    'only legacy live executions can supply a question without a pending list',
+    (tester) async {
+      final api = _ChatApi()..legacy = true;
+      api.messages.add({
+        ...message(0, ''),
+        'status': 'running',
+        'senderId': 'bot',
+        'execution': {'question': question},
+      });
+      await _withRoom(tester, api, () async {
+        expect(find.text('回复并继续'), findsOneWidget);
+        api.messages.single['status'] = 'cancelled';
+        await refresh(tester, api);
+        expect(find.text('回复并继续'), findsNothing);
+      });
+    },
+  );
+
+  testWidgets(
+    'Box approvals open from the live timeline row and use the request id',
+    (tester) async {
+      final api = _ChatApi();
+      api.approval = {
+        'id': 'approval',
+        'messageId': 'message-0',
+        'action': 'apps.enable',
+        'remote': true,
+        'actor': '伙伴',
+        'subject': '音乐',
+        'details': '添加应用',
+      };
+      api.messages.add({
+        ...message(0, ''),
+        'status': 'running',
+        'senderId': 'bot',
+        'flow': [
+          for (final done in [true, false])
+            {
+              'key': 'row-$done',
+              'rank': 1,
+              'item': {
+                'id': 'display-$done',
+                'kind': 'approval',
+                'action': 'apps.enable',
+                'subject': '音乐',
+                if (done) 'decision': {'outcome': 'allowed'},
+              },
+            },
+        ],
+      });
+      await _withRoom(tester, api, () async {
+        await tester.tap(find.textContaining('查看请求'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('允许本次'));
+        api.messages.single['status'] = 'sent';
+        await tester.pumpAndSettle();
+        expect(api.approvals.single, {
+          'messageId': 'message-0',
+          'approvalId': 'approval',
+          'approved': true,
+        });
+        expect(find.textContaining('查看请求'), findsNothing);
+      });
+    },
+  );
+
+  testWidgets('native DSH forms are not converted to yes/no approvals', (
+    tester,
+  ) async {
+    final api = _ChatApi();
+    api.pending.add({...question, 'kind': 'approval', 'nativeIntent': 'reply'});
+    await _withRoom(tester, api, () async {
+      await tester.tap(find.text('电脑处理'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('查看问题和选项'), findsOneWidget);
+      expect(find.text('允许本次'), findsNothing);
+      expect(find.text('回复并继续'), findsNothing);
+    });
+  });
   testWidgets(
     'native plan review points to DSH without presenting a blanket allow button',
     (tester) async {
@@ -737,6 +978,44 @@ void main() {
     });
   });
 
+  testWidgets(
+    'long questions remain answerable above the keyboard and while rotating',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 620);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = _ChatApi();
+      api.pending.add({
+        ...question,
+        'actor': '一位名字非常长的伙伴',
+        'text': '月亮还是深海？' * 100,
+      });
+      await _withRoom(tester, api, () async {
+        await tester.enterText(find.byType(TextFormField), '深海，那里有鱼。');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 290);
+        for (final size in [const Size(320, 620), const Size(620, 410)]) {
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(TextField).hitTestable(), findsOneWidget);
+          expect(
+            tester
+                .widget<TextField>(find.byType(TextField))
+                .focusNode!
+                .hasFocus,
+            isTrue,
+          );
+          expect(find.text('深海，那里有鱼。'), findsOneWidget);
+          expect(find.byTooltip('回复并继续').hitTestable(), findsOneWidget);
+        }
+        await tester.tap(find.byTooltip('回复并继续'));
+        await tester.pumpAndSettle();
+        expect(api.answers.single['text'], '深海，那里有鱼。');
+      });
+    },
+  );
   testWidgets(
     'small screens keep draft and send action accessible above the keyboard',
     (tester) async {

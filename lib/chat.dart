@@ -34,6 +34,7 @@ import 'profile.dart';
 part 'chat_view.dart';
 part 'chat_timeline.dart';
 part 'chat_flow.dart';
+part 'chat_requests.dart';
 part 'workspace_shell.dart';
 part 'device_chat.dart';
 part 'conversation_directory.dart';
@@ -76,6 +77,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
     with WidgetsBindingObserver, RouteAware {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
+  final _answerFocus = FocusNode();
   final _speech = MobileSpeech();
   String? _readingMessage;
   String? _recordingRoom;
@@ -152,6 +154,11 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
   bool _loadingHistory = false;
   final _appState = ValueNotifier<Json>({});
   final _liveChat = ValueNotifier<Json>({});
+  _RequestKey? _selectedQuestion;
+  final _answerDrafts = <_RequestKey, String>{};
+  final _answerErrors = <_RequestKey, String>{};
+  final _submitting = <_RequestKey>{};
+  final _submitted = <_RequestKey>{};
   String? _error;
   bool _contacts = false;
   bool _unreadOnly = false;
@@ -343,6 +350,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
     _composer.removeListener(_saveDraft);
     _composer.dispose();
     _composerFocus.dispose();
+    _answerFocus.dispose();
     unawaited(_speech.stop());
     if (_recordingRoom != null) {
       unawaited(MobileSpeech.channel.invokeMethod<void>('record.cancel'));
@@ -404,6 +412,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
     _retry?.cancel();
     setState(() {
       _api = api;
+      _liveChat.value = {};
       // Let an open picker retry resources with the new connection.
       _packIndex.value = List.of(_packIndex.value);
       _playingCard = null;
@@ -636,6 +645,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
                     event['text'] as String,
               );
               if (follow) _jumpToLatest();
+              return;
             } else if (event['type'] == 'music-present' ||
                 event['type'] == 'video-present') {
               if (event['surface'] == 'chat' &&
@@ -654,18 +664,23 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
                 );
                 unawaited(_refresh(jump: true));
               }
+              return;
             } else if (event['type'] == 'progress') {
-              setState(
-                () => _liveProgress[event['messageId'] as String] = object(
-                  event['progress'],
-                ),
-              );
-            } else {
-              _refreshTimer ??= Timer(const Duration(milliseconds: 180), () {
-                _refreshTimer = null;
-                unawaited(_refresh());
-              });
+              final id = event['messageId'] as String;
+              final progress = object(event['progress']);
+              final previous = _liveProgress[id]?['phase'];
+              setState(() => _liveProgress[id] = progress);
+              const waiting = {'waiting-answer', 'waiting-approval'};
+              if (previous == progress['phase'] ||
+                  !waiting.contains(progress['phase']) &&
+                      !waiting.contains(previous)) {
+                return;
+              }
             }
+            _refreshTimer ??= Timer(const Duration(milliseconds: 180), () {
+              _refreshTimer = null;
+              unawaited(_refresh());
+            });
           },
           onError: (Object error) {
             if (!_unavailableRoom(error, api, generation)) disconnected();
@@ -828,12 +843,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
             }
             if (message['progress'] != null) _liveProgress.remove(id);
           }
-          _liveChat.value = {
-            'room': room,
-            'approval': state['approval'],
-            'pendingActions': state['pendingActions'],
-            'messages': messages,
-          };
+          _syncRequests(room, state, messages);
           final activeCard = _playingCard;
           final playingMessage = activeCard == null
               ? null
@@ -956,6 +966,7 @@ class _CompanionWorkspaceState extends State<CompanionWorkspace>
     _roomGeneration++;
     setState(() {
       _room = room;
+      _selectedQuestion = null;
       _olderMessages.clear();
       _moreHistory = _recent[room]?.isNotEmpty == true;
       _loadingHistory = false;

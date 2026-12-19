@@ -170,57 +170,6 @@ String _progressLabel(String? phase) => switch (phase) {
   _ => '等待处理',
 };
 
-class AnswerDialog extends StatefulWidget {
-  const AnswerDialog(this.question, {super.key});
-  final String question;
-  @override
-  State<AnswerDialog> createState() => _AnswerDialogState();
-}
-
-class _AnswerDialogState extends State<AnswerDialog> {
-  final _text = TextEditingController();
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('伙伴在等你回复'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(widget.question),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _text,
-            onChanged: (_) => setState(() {}),
-            autofocus: true,
-            minLines: 1,
-            maxLines: 6,
-            maxLength: 12000,
-            decoration: const InputDecoration(hintText: '输入回答'),
-          ),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: _text.text.trim().isEmpty
-            ? null
-            : () => Navigator.pop(context, _text.text.trim()),
-        child: const Text('回答'),
-      ),
-    ],
-  );
-}
-
 class _TopicBar extends StatefulWidget {
   const _TopicBar({
     super.key,

@@ -68,12 +68,8 @@ String _operation(Json item) => [
   item['tool'] ?? item['text'],
 ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
 
-List<Json> _approvalItems(Json live) => [
-  if (live['approval'] case final Json prompt) prompt,
-  ...objects(
-    live['pendingActions'],
-  ).where((item) => item['kind'] == 'approval'),
-];
+List<Json> _approvalItems(Json live) =>
+    _requests(live).where((item) => item['kind'] == 'approval').toList();
 
 extension _ChatFlow on _CompanionWorkspaceState {
   bool get _steering {
@@ -94,15 +90,26 @@ extension _ChatFlow on _CompanionWorkspaceState {
     final actor = row['senderName'] ?? '伙伴';
     if (kind == 'approval') {
       final result = object(item['decision']);
-      final open =
-          _online &&
-          _approvalItems(_liveChat.value).any(
-            (a) =>
-                a['id'] == item['id'] ||
-                a['messageId'] == row['owner'] &&
-                    a['action'] != null &&
-                    a['action'] == item['action'],
-          );
+      final pending = _approvalItems(
+        _liveChat.value,
+      ).where((p) => p['messageId'] == row['owner']);
+      // Box approval history uses a display id distinct from the live
+      // request id. Never match a decided row or send its display id.
+      final prompt = !_online || result.isNotEmpty
+          ? null
+          : pending.where((p) => p['id'] == item['id']).firstOrNull ??
+                pending
+                    .where(
+                      (p) =>
+                          p['action'] != null &&
+                          p['action'] == item['action'] &&
+                          (item['subject'] == null ||
+                              p['subject'] == item['subject']) &&
+                          (item['instance'] == null ||
+                              p['instance'] == item['instance']),
+                    )
+                    .singleOrNull;
+      final open = prompt != null;
       final label =
           const {
             'allowed': '已允许',
@@ -116,22 +123,32 @@ extension _ChatFlow on _CompanionWorkspaceState {
                     : '等待确认'
               : '已结束');
       final via = const {'agent': '自动审批', 'full': '完全访问'}[result['via']];
+      final summary = [
+        actor,
+        _operation(item),
+        via,
+        label,
+      ].whereType<String>().join('  ·  ');
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        child: Text(
-          [
-            actor,
-            _operation(item),
-            via,
-            label,
-          ].whereType<String>().join('  ·  '),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: open ? colors.primary : colors.onSurfaceVariant,
-            fontSize: 12,
-            height: 1.55,
-          ),
-        ),
+        child: prompt != null && _room != null
+            ? OutlinedButton.icon(
+                icon: const Icon(Icons.shield_outlined, size: 18),
+                onPressed: () => _review(_room!, prompt),
+                label: Text(
+                  '$summary  ·  ${_canDecide(prompt) ? '查看请求' : '电脑处理'}',
+                  textAlign: TextAlign.center,
+                ),
+              )
+            : Text(
+                summary,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: colors.onSurfaceVariant,
+                  fontSize: 12,
+                  height: 1.55,
+                ),
+              ),
       );
     }
     final answer = kind == 'answer';
@@ -144,14 +161,16 @@ extension _ChatFlow on _CompanionWorkspaceState {
         ? '追问 · 已回复'
         : '追问';
     final content = notes.isEmpty ? item['text'] ?? '' : notes.last['text'];
-    final activeQuestion = objects(_liveChat.value['pendingActions'])
-        .where(
-          (a) =>
-              a['kind'] == 'question' &&
-              a['id'] == item['id'] &&
-              a['messageId'] == row['owner'],
-        )
-        .firstOrNull;
+    final activeQuestion = kind != 'question' || item['answered'] == true
+        ? null
+        : _requests(_liveChat.value)
+              .where(
+                (a) =>
+                    a['kind'] == 'question' &&
+                    a['id'] == item['id'] &&
+                    a['messageId'] == row['owner'],
+              )
+              .firstOrNull;
     return Container(
       margin: EdgeInsets.only(left: answer ? 40 : 12, right: answer ? 12 : 16),
       padding: const EdgeInsets.only(left: 14),
@@ -192,8 +211,8 @@ extension _ChatFlow on _CompanionWorkspaceState {
           ),
           if (activeQuestion != null && _online)
             TextButton(
-              onPressed: () => _answer({'id': row['owner']}, activeQuestion),
-              child: const Text('回答伙伴的问题'),
+              onPressed: () => _openQuestion(activeQuestion),
+              child: const Text('回复'),
             ),
         ],
       ),
@@ -209,12 +228,8 @@ extension _ChatFlow on _CompanionWorkspaceState {
         : prompt['nativeIntent'] == 'plan'
         ? '等待审核'
         : '等待确认';
-    final actor =
-        prompt['actor'] ??
-        objects(_directory['companions'])
-            .where((member) => member['id'] == prompt['companionId'])
-            .firstOrNull?['name'] ??
-        '伙伴';
+    final actor = _requestActor(prompt);
+    final busy = _submitting.contains(_keyFor(room, prompt));
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
       child: Material(
@@ -222,14 +237,16 @@ extension _ChatFlow on _CompanionWorkspaceState {
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () {
-            _composerFocus.unfocus();
-            if (question) {
-              _answer({'id': prompt['messageId']}, prompt);
-            } else {
-              _review(room, prompt);
-            }
-          },
+          onTap: busy
+              ? null
+              : () {
+                  _composerFocus.unfocus();
+                  if (question) {
+                    _openQuestion(prompt);
+                  } else {
+                    _review(room, prompt);
+                  }
+                },
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
             child: IconTheme(
@@ -252,6 +269,21 @@ extension _ChatFlow on _CompanionWorkspaceState {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  Text(
+                    busy
+                        ? '提交中'
+                        : question
+                        ? '回复'
+                        : _canDecide(prompt)
+                        ? '查看'
+                        : '电脑处理',
+                    style: TextStyle(
+                      color: colors.onTertiaryContainer,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const Icon(Icons.chevron_right_rounded),
                 ],
               ),
@@ -265,21 +297,29 @@ extension _ChatFlow on _CompanionWorkspaceState {
   Future<void> _review(String room, Json prompt) async {
     final api = _api, generation = _roomGeneration;
     if (api == null) return;
-    final id = prompt['id'];
+    final key = _keyFor(room, prompt);
     bool live(Json state) =>
         mounted &&
         identical(_api, api) &&
         _roomGeneration == generation &&
         state['room'] == room &&
-        _approvalItems(
-          state,
-        ).any((a) => a['id'] == id && a['messageId'] == prompt['messageId']);
+        _approvalItems(state).any(
+          (p) =>
+              _keyFor(room, p) == key &&
+              p['scope'] == prompt['scope'] &&
+              p['remote'] == prompt['remote'] &&
+              p['nativeIntent'] == prompt['nativeIntent'] &&
+              p['action'] == prompt['action'] &&
+              p['subject'] == prompt['subject'] &&
+              p['instance'] == prompt['instance'] &&
+              p['protected'] == prompt['protected'] &&
+              p['details'] == prompt['details'] &&
+              p['text'] == prompt['text'],
+        );
+    if (!live(_liveChat.value) || _submitting.contains(key)) return;
     final scope = prompt['scope'];
-    final supported =
-        scope == 'application' ||
-        scope == 'system-input' ||
-        prompt['remote'] == true;
-    final warning = switch (scope ?? prompt['nativeIntent']) {
+    final supported = _canDecide(prompt);
+    final warning = switch (prompt['nativeIntent'] ?? scope) {
       'reply' => '请在电脑端打开这条消息对应的 DSH 会话，查看问题和选项后回复。',
       'plan' => '请在电脑端打开这条消息对应的 DSH 会话，阅读并审核计划。',
       'application' => '允许后，伙伴能在本次电脑会话中打开、查看、截屏并操作该应用。',
@@ -369,18 +409,10 @@ extension _ChatFlow on _CompanionWorkspaceState {
         },
       ),
     );
-    if (approved == null || !mounted || !live(_liveChat.value)) return;
-    try {
-      await api.request('execution.approval', {
-        'messageId': prompt['messageId'],
-        'approvalId': id,
-        'approved': approved,
-      });
-    } catch (error) {
-      if (mounted) _show(connectionError(error));
-    } finally {
-      if (mounted && _room == room) await _refresh();
+    if (approved == null || !supported || !mounted || !live(_liveChat.value)) {
+      return;
     }
+    await _submitRequest(key, approved: approved);
   }
 
   Widget _traceButton(Json message, List<Json> steps) {

@@ -1,5 +1,16 @@
 # WorldlineBox Mobile 更新记录
 
+## 0.1.12 · Android
+
+下载 `WorldlineBoxMobile.apk` 即可安装或覆盖升级，适用于 Android 7.0 及以上。内部版本号为 19，沿用上一版签名。同页提供 SHA-256 校验文件。
+
+- 伙伴通过 DSH 在聊天中追问时，可以直接在底部填写答案，点「回复并继续」接着原任务执行。
+- 支持从消息里点「回复」或切换多个待答问题。每个问题单独保留草稿，收起后可继续编辑普通消息。
+- 审批可以从聊天记录或底部提示打开。支持在手机上允许或拒绝的操作会显示确认按钮，需要回到电脑的请求会标明「电脑处理」。
+- 电脑端已处理的请求会同步收起。回复失败时保留输入，避免重复提交，优化了小屏、横屏和键盘弹出时的操作。
+
+[下载配套 Windows 版](https://github.com/whoiswennie/WorldlineBox/releases/tag/0.1.19) · [查看代码差异](https://github.com/whoiswennie/WorldlineBoxMobile/compare/0.1.11...0.1.12)
+
 ## 0.1.11 · Android
 
 下载 `WorldlineBoxMobile.apk` 即可安装或覆盖升级，适用于 Android 7.0 及以上。内部版本号为 18，沿用上一版签名。同页提供 SHA-256 校验文件。

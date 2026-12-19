@@ -45,45 +45,6 @@ extension _WorkspaceView on _CompanionWorkspaceState {
     }
   }
 
-  Future<void> _answer(Json message, Json question) async {
-    final api = _api, generation = _roomGeneration;
-    bool active(Json state) =>
-        mounted &&
-        identical(api, _api) &&
-        api != null &&
-        generation == _roomGeneration &&
-        (state['pendingActions'] == null ||
-            objects(state['pendingActions']).any(
-              (a) =>
-                  a['kind'] == 'question' &&
-                  a['id'] == question['id'] &&
-                  a['messageId'] == message['id'],
-            ));
-    final answer = await showDialog<String>(
-      context: context,
-      builder: (dialog) => ValueListenableBuilder<Json>(
-        valueListenable: _liveChat,
-        builder: (_, state, _) => active(state)
-            ? AnswerDialog(question['text'] as String)
-            : AlertDialog(
-                title: const Text('问题已结束'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialog),
-                    child: const Text('关闭'),
-                  ),
-                ],
-              ),
-      ),
-    );
-    if (!active(_liveChat.value) || answer == null || answer.isEmpty) return;
-    await _action('execution.answer', {
-      'messageId': message['id'],
-      'questionId': question['id'],
-      'text': answer,
-    });
-  }
-
   Future<void> _forget() async {
     if (_forgetting) return;
     final agreed = await showDialog<bool>(
@@ -128,12 +89,14 @@ extension _WorkspaceView on _CompanionWorkspaceState {
   Widget _chatView(String room, String title, String avatarId, Json? current) {
     final files = _attachments[room] ?? const <Json>[];
     final queued = objects(_runtime['queued']);
-    final prompts = [
-      ..._approvalItems(_liveChat.value),
-      ...objects(
-        _liveChat.value['pendingActions'],
-      ).where((a) => a['kind'] == 'question'),
-    ];
+    final requests = _requests(_liveChat.value);
+    final selected = requests
+        .where(
+          (p) =>
+              p['kind'] == 'question' && _keyFor(room, p) == _selectedQuestion,
+        )
+        .firstOrNull;
+    final prompts = requests.where((p) => p != selected).toList();
     final members = (current?['memberIds'] as List?)?.toSet() ?? {};
     return LayoutBuilder(
       builder: (context, limits) {
@@ -195,41 +158,48 @@ extension _WorkspaceView on _CompanionWorkspaceState {
                               ),
                             ),
                           ),
-                        _TopicBar(
-                          key: ValueKey('topic:$room'),
-                          room: room,
-                          api: _api,
-                          runtime: _runtime,
-                          members: objects(_directory['companions'])
-                              .where(
-                                (item) =>
-                                    members.contains(item['id']) &&
-                                    !_isLinked(item['id'] as String),
-                              )
-                              .toList(),
-                          onNotice: _show,
-                          onRouting: (busy) =>
-                              _update(() => _changingTopic = busy),
-                          onChanged: (topic) async {
-                            if (_room != room) return;
-                            if (topic.isNotEmpty) {
-                              _playingCard = null;
-                              _update(
-                                () => _snapshot = {
-                                  ..._snapshot,
-                                  'chatRuntime': {..._runtime, 'topic': topic},
-                                },
-                              );
-                            }
-                            await _refresh();
-                          },
-                        ),
-                        _composerPanel(
-                          room,
-                          files,
-                          compact: compact,
-                          inline: inline,
-                        ),
+                        if (selected != null)
+                          _questionPanel(room, selected, compact)
+                        else ...[
+                          _TopicBar(
+                            key: ValueKey('topic:$room'),
+                            room: room,
+                            api: _api,
+                            runtime: _runtime,
+                            members: objects(_directory['companions'])
+                                .where(
+                                  (item) =>
+                                      members.contains(item['id']) &&
+                                      !_isLinked(item['id'] as String),
+                                )
+                                .toList(),
+                            onNotice: _show,
+                            onRouting: (busy) =>
+                                _update(() => _changingTopic = busy),
+                            onChanged: (topic) async {
+                              if (_room != room) return;
+                              if (topic.isNotEmpty) {
+                                _playingCard = null;
+                                _update(
+                                  () => _snapshot = {
+                                    ..._snapshot,
+                                    'chatRuntime': {
+                                      ..._runtime,
+                                      'topic': topic,
+                                    },
+                                  },
+                                );
+                              }
+                              await _refresh();
+                            },
+                          ),
+                          _composerPanel(
+                            room,
+                            files,
+                            compact: compact,
+                            inline: inline,
+                          ),
+                        ],
                       ],
                     ),
                   ),
